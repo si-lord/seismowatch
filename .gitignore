@@ -1,0 +1,12 @@
+# Laufzeitdaten - werden alle 10 Minuten vom Cron ueberschrieben
+data/
+logs/
+
+# Python
+__pycache__/
+*.pyc
+
+# Lokale Editor-/OS-Dateien
+.DS_Store
+*.swp
+*~

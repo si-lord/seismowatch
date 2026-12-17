@@ -846,7 +846,7 @@ function fmtEnergy(tons){
 const REFRESH_MS = 90_000;                 // Live-Intervall (90 s)
 const FAIL_RETRY_MS = 15_000;             // kuerzerer Retry nach fehlgeschlagenem Abruf
 const TIMELINE_WINDOW_H = 36;             // Zeitraffer-Fensterbreite
-const PILLAR_CAP = 200;                   // max. Tiefensaeulen in der 3D-Ansicht
+const MAX_SAEULEN = 200;                 // max. Tiefensaeulen in der 3D-Ansicht (Kapselung)
 const CLUSTER_RADIUS = 60;                // MapLibre-Clusterradius in Pixeln
 const CLUSTER_MAX_ZOOM = 8;               // ab dieser Zoomstufe keine Cluster mehr
 const LOCAL_FEED = 'data/feeds.json';   // server-seitiger Cache (Cron, alle 10 min) - funktioniert ohne Internet im Browser
@@ -1025,6 +1025,7 @@ function rebuildOverlays(){
   }
   applyLayerSettings();
   applySky();   // Stilwechsel setzt den Himmel zurück → 3D-Atmosphäre wieder anwenden
+  updatePillars();  // F3: Saeulen aus dem aktuellen Filter (gekapselt) in die Quelle schreiben
 }
 
 function applyLayerSettings(){
@@ -1177,8 +1178,10 @@ function onClusterClick(mapObj, feature){
   return {center, clusterId:feature.properties.cluster_id};
 }
 function pillarHeight(q){
-  // Entscheidung: Mindesthoehe 2000 m, damit auch flache Beben (z.B. 10 km Tiefe)
-  // als sichtbare Saeule erscheinen. Darueber gilt 1 km Tiefe = 1000 m Hoehe.
+  // Entscheidung: Die Formel bleibt Math.max(2000, depth*1000), d.h. 1 km Tiefe
+  // entspricht 1000 m Hoehe (10 km -> 10 km, 600 km -> 600 km). Die Mindesthoehe
+  // von 2000 m bleibt bewusst erhalten, damit auch sehr flache Beben (0-2 km Tiefe)
+  // als sichtbare Saeule erscheinen und nicht auf 0 m verschwinden.
   return Math.max(2000, (+q.depth || 0)*1000);
 }
 function pillarGeometry(q){
@@ -1189,9 +1192,12 @@ function pillarGeometry(q){
   return { type:'Feature', geometry:{type:'Polygon', coordinates:[pts]},
     properties:{ h: pillarHeight(q), mag:q.mag, id:q.id } }; // Hoehe in Metern (Tiefe × 1)
 }
-function buildPillarFeatures(list, cap=PILLAR_CAP){
-  const eligible = list.filter(q=>q.mag>=4.5)
-    .sort((a,b)=>b.mag-a.mag || b.depth-a.depth);
+function buildPillarFeatures(list, cap=MAX_SAEULEN){
+  // F3: Nur Beben aus dem aktuellen Filter, nur mit bekannter Magnitude ab M4.5.
+  // Die groessten zuerst; bei gleicher Magnitude zuerst die tieferen Beben.
+  // Auf MAX_SAEULEN kapseln, damit die 3D-Ansicht bei vielen Beben nutzbar bleibt.
+  const eligible = list.filter(q=>q.magKnown === true && q.mag >= 4.5)
+    .sort((a,b)=>(+b.mag||0)-(+a.mag||0) || (+b.depth||0)-(+a.depth||0));
   const shown = eligible.slice(0, cap);
   return { features: shown.map(pillarGeometry), total: eligible.length,
     shown: shown.length, hidden: Math.max(0, eligible.length-shown.length) };
@@ -1199,12 +1205,13 @@ function buildPillarFeatures(list, cap=PILLAR_CAP){
 function pillarInfoText(total, shown){
   if(!total) return '';
   return shown < total
-    ? `${shown} von ${total} Saeulen (+${total-shown} weitere)`
+    ? `${shown} von ${total} Saeulen (+${total-shown} weitere Erdbeben ohne Tiefensaeule)`
     : `${shown} Saeulen`;
 }
 function updatePillars(){
   const res = buildPillarFeatures(state.filtered);
-  if (map.getSource('pillars')) map.getSource('pillars').setData({type:'FeatureCollection', features:res.features});
+  const src = map.getSource('pillars');
+  if (src && typeof src.setData === 'function') src.setData({type:'FeatureCollection', features:res.features});
   const info = $('#pillarInfo');
   if(info) info.textContent = pillarInfoText(res.total, res.shown);
   return res;

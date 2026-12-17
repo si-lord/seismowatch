@@ -81,6 +81,30 @@ class TestF1ZeitfensterFilter:
         assert ergebnis["filter"] == 1
 
 
+class TestFilterDefaults:
+    """N2: Standard-Zeitfenster und aktive UI-Markierung wirklich pruefen."""
+
+    def test_default_zeitfenster_ist_24_stunden(self, page):
+        """state.filters.hours kommt aus index.html und ist 24."""
+        hours = page.evaluate("() => state.filters.hours")
+        assert hours == 24, f"Standard-Zeitfenster ist nicht 24h: {hours!r}"
+
+    def test_ui_markiert_24h_aktiv_und_bietet_alle_an(self, page):
+        """Der 24-Std-Chip ist aktiv, der Alle-Chip (hours=0) existiert."""
+        ergebnis = page.evaluate(
+            """() => ({
+                aktiv24: document.querySelector('#timeChips .chip[data-hours="24"]')
+                    ?.classList.contains('active') || false,
+                aktiv: Array.from(document.querySelectorAll('#timeChips .chip.active'))
+                    .map(c => c.dataset.hours),
+                alle: !!document.querySelector('#timeChips .chip[data-hours="0"]')
+            })"""
+        )
+        assert ergebnis["aktiv24"] is True, f"24h-Chip nicht aktiv: {ergebnis}"
+        assert ergebnis["aktiv"] == ["24"], f"falsche aktive Chips: {ergebnis}"
+        assert ergebnis["alle"] is True, f"Alle-Button (hours=0) fehlt: {ergebnis}"
+
+
 class TestF2MapClustering:
     """F2: MapLibre-Cluster auf der Quellen-Ebene."""
 
@@ -206,43 +230,61 @@ class TestF2MapClustering:
 class TestF3Tiefensaeulen:
     """F3: Tiefensaeulen nur im Filter, ab M4.5 und gekapselt."""
 
-    def test_nur_gefilterte_beben_ab_m45(self, page):
-        """Nur Beben aus der Filterliste mit M>=4.5 werden zu Saeulen."""
+    def test_nur_gefilterte_beben_ab_m45_mit_bekannter_magnitude(self, page):
+        """Nur Beben aus der Filterliste mit bekannter Magnitude >= M4.5 werden Saeulen."""
         ergebnis = page.evaluate(
             """() => {
                 const liste = [
-                    {id:'a', mag:4.5, depth:10, lat:10, lon:20, place:'A'},
-                    {id:'b', mag:5.2, depth:100, lat:11, lon:21, place:'B'},
-                    {id:'c', mag:4.4, depth:50, lat:12, lon:22, place:'C'}
+                    {id:'a', mag:4.5, magKnown:true, depth:10, lat:10, lon:20, place:'A'},
+                    {id:'b', mag:5.2, magKnown:true, depth:100, lat:11, lon:21, place:'B'},
+                    {id:'c', mag:4.4, magKnown:true, depth:50, lat:12, lon:22, place:'C'},
+                    {id:'d', mag:6.8, magKnown:false, depth:80, lat:13, lon:23, place:'D'},
+                    {id:'e', mag:0, magKnown:false, depth:40, lat:14, lon:24, place:'E'}
                 ];
                 const r = buildPillarFeatures(liste);
                 return {total:r.total, shown:r.shown, ids:r.features.map(f => f.properties.id)};
             }"""
         )
-        assert ergebnis["total"] == 2, f"M4.5-Grenze falsch: {ergebnis}"
+        assert ergebnis["total"] == 2, f"M4.5/magKnown-Grenze falsch: {ergebnis}"
         assert set(ergebnis["ids"]) == {"a", "b"}, f"falsche Beben: {ergebnis}"
 
     def test_kapselung_200_groesste_zuerst(self, page):
-        """Maximal 200 Saeulen, sortiert nach Magnitude absteigend."""
+        """Maximal MAX_SAEULEN (200) Saeulen, sortiert nach Magnitude absteigend."""
         ergebnis = page.evaluate(
             """() => {
                 const liste = [];
                 for (let i = 0; i < 250; i++) {
-                    liste.push({id:'q'+i, mag: 4.5 + (i % 50) / 10, depth: 10 + i,
-                                lat: 10, lon: 20, place: 'p'});
+                    liste.push({id:'q'+i, mag: 4.5 + (i % 50) / 10, magKnown:true,
+                                depth: 10 + i, lat: 10, lon: 20, place: 'p'});
                 }
                 const r = buildPillarFeatures(liste);
                 const mags = r.features.map(f => f.properties.mag);
-                return {total:r.total, shown:r.shown, hidden:r.hidden,
-                        n:r.features.length, first:mags[0], last:mags[mags.length-1],
+                return {konstante: MAX_SAEULEN, total:r.total, shown:r.shown,
+                        hidden:r.hidden, n:r.features.length,
+                        first:mags[0], last:mags[mags.length-1],
                         sortiert:mags.every((m,i) => i === 0 || mags[i-1] >= m)};
             }"""
         )
+        assert ergebnis["konstante"] == 200, ergebnis
         assert ergebnis["total"] == 250, ergebnis
         assert ergebnis["shown"] == 200, ergebnis
         assert ergebnis["hidden"] == 50, ergebnis
         assert ergebnis["n"] == 200, ergebnis
         assert ergebnis["sortiert"] is True, f"nicht absteigend sortiert: {ergebnis}"
+
+    def test_gleiche_magnitude_tiefere_beben_zuerst(self, page):
+        """Bei gleicher Magnitude kommen tiefere Beben zuerst."""
+        ids = page.evaluate(
+            """() => {
+                const liste = [
+                    {id:'flach', mag:5.5, magKnown:true, depth:10, lat:10, lon:20, place:'F'},
+                    {id:'tief', mag:5.5, magKnown:true, depth:400, lat:10, lon:20, place:'T'},
+                    {id:'mittel', mag:5.5, magKnown:true, depth:100, lat:10, lon:20, place:'M'}
+                ];
+                return buildPillarFeatures(liste).features.map(f => f.properties.id);
+            }"""
+        )
+        assert ids == ["tief", "mittel", "flach"], f"Tiefen-Tiebreak falsch: {ids}"
 
     def test_saeulenhoehe_mindesthoehe_und_proportional(self, page):
         """Flache Beben bleiben sichtbar (2 km), tiefe wachsen proportional."""
@@ -258,11 +300,12 @@ class TestF3Tiefensaeulen:
             "() => [pillarInfoText(350, 200), pillarInfoText(200, 200), pillarInfoText(0, 0)]"
         )
         assert "200" in texte[0] and "350" in texte[0] and "+150" in texte[0], texte
+        assert "weitere Erdbeben ohne Tiefensaeule" in texte[0], texte
         assert "200" in texte[1] and "weitere" not in texte[1], texte
         assert texte[2] == "", texte
 
     def test_update_pillars_setzt_quelle_und_info(self, page):
-        """updatePillars schreibt die gefilterten Saeulen in die Karte und ins UI."""
+        """updatePillars schreibt nur state.filtered-Saeulen in Karte und UI."""
         ergebnis = page.evaluate(
             """() => {
                 const daten = [];
@@ -270,17 +313,23 @@ class TestF3Tiefensaeulen:
                     getSource: (id) => id === 'pillars'
                         ? {setData: (d) => daten.push(d)} : null
                 };
+                state.quakes = [
+                    {id:'nichtImFilter', mag:7.0, magKnown:true, depth:50, lat:1, lon:2, place:'X'}
+                ];
                 state.filtered = [
-                    {id:'a', mag:5.0, depth:30, lat:10, lon:20, place:'A'},
-                    {id:'b', mag:4.0, depth:30, lat:10, lon:20, place:'B'}
+                    {id:'a', mag:5.0, magKnown:true, depth:30, lat:10, lon:20, place:'A'},
+                    {id:'b', mag:4.0, magKnown:true, depth:30, lat:10, lon:20, place:'B'},
+                    {id:'c', mag:5.5, magKnown:false, depth:30, lat:10, lon:20, place:'C'}
                 ];
                 const r = updatePillars();
                 return {shown:r.shown, n:daten[0].features.length,
+                        ids:daten[0].features.map(f => f.properties.id),
                         info:document.querySelector('#pillarInfo').textContent};
             }"""
         )
         assert ergebnis["shown"] == 1, ergebnis
         assert ergebnis["n"] == 1, ergebnis
+        assert ergebnis["ids"] == ["a"], ergebnis
         assert "1" in ergebnis["info"], ergebnis
 
 
@@ -369,10 +418,10 @@ class TestF4Projektion:
 
 
 class TestF5Zeitbezug:
-    """F5: Referenzzeit ist die echte aktuelle Uhrzeit."""
+    """F5: Demo-Snapshot bezieht Filter auf Snapshot-Stand, Live auf jetzt."""
 
-    def test_load_embedded_setzt_refnow_auf_jetzt(self, page):
-        """loadEmbedded nutzt Date.now() und zeigt den Snapshot-Stand getrennt."""
+    def test_load_embedded_setzt_refnow_auf_snapshot_stand(self, page):
+        """loadEmbedded setzt refNow auf neuestes Beben + 1000, nicht auf Date.now()."""
         ergebnis = page.evaluate(
             """() => {
                 const alt = Date.now() - 10 * 86400e3;
@@ -380,26 +429,62 @@ class TestF5Zeitbezug:
                 EMBED.quakes = [['x1', alt, 10, 20, 'Ort', 5, 10, 0, 'us', 'https://e', '']];
                 state.quakes = [];
                 state.quakeIndex = new Map();
-                const vorher = Date.now();
+                state.offline = false;
+                state.stale = false;
                 loadEmbedded();
-                const nachher = Date.now();
                 return {
-                    ref: state.refNow, vorher, nachher,
+                    ref: state.refNow, alt,
                     rel: relTime(alt),
                     gen: document.querySelector('#offlineGen').textContent,
                     banner: document.querySelector('#offlineBanner').style.display,
                     badge: document.querySelector('#liveBadge').textContent,
-                    offline: state.offline
+                    offline: state.offline,
+                    stale: state.stale
                 };
             }"""
         )
-        assert ergebnis["vorher"] <= ergebnis["ref"] <= ergebnis["nachher"] + 50, ergebnis
+        assert ergebnis["ref"] == ergebnis["alt"] + 1000, ergebnis
         assert "vor 0" not in ergebnis["rel"], f"falsches 'vor 0': {ergebnis['rel']!r}"
         assert ergebnis["rel"] != "gerade eben", f"alter Snapshot als 'jetzt' angezeigt: {ergebnis}"
         assert ergebnis["gen"] == "2026-12-13 19:03 UTC", ergebnis
         assert ergebnis["banner"] == "block", ergebnis
         assert ergebnis["offline"] is True, ergebnis
+        assert ergebnis["stale"] is False, ergebnis
         assert ergebnis["badge"] == "DEMO", ergebnis
+
+    def test_demo_snapshot_3_tage_alt_bleibt_im_24h_filter_sichtbar(self, page):
+        """Regression K1: alter Demo-Snapshot darf nicht aus dem 24h-Filter fallen."""
+        ergebnis = page.evaluate(
+            """() => {
+                const alt = Date.now() - 3 * 86400e3;
+                EMBED.generated = '2026-12-13 19:03 UTC';
+                EMBED.quakes = [['x1', alt, 10, 20, 'Ort', 5, 10, 0, 'us', 'https://e', '']];
+                state.quakes = [];
+                state.quakeIndex = new Map();
+                state.filtered = [];
+                state.swarms = [];
+                state.filters = {minMag:0, hours:24, dMin:0, dMax:9999, search:'', sort:'time-desc'};
+                state.timeline = {active:false};
+                window.map = {getSource: () => null};
+                window.drawHist = () => {};
+                loadEmbedded();
+                applyFilters();
+                return {
+                    ids: state.filtered.map(q => q.id),
+                    ref: state.refNow,
+                    erwartet: alt + 1000,
+                    jetzt: Date.now(),
+                    zeilen: Array.from(document.querySelectorAll('#quakeTableBody tr'))
+                        .map(r => r.dataset.id)
+                };
+            }"""
+        )
+        assert "x1" in ergebnis["ids"], f"Demo-Beben faellt aus 24h-Filter: {ergebnis}"
+        assert ergebnis["zeilen"] == ["x1"], f"Liste zeigt Demo-Beben nicht: {ergebnis}"
+        assert ergebnis["ref"] == ergebnis["erwartet"], ergebnis
+        assert ergebnis["ref"] < ergebnis["jetzt"] - 3600e3, (
+            f"refNow liegt nicht am Snapshot-Stand: {ergebnis}"
+        )
 
     def test_zukunft_wird_auf_gerade_eben_geklemmt(self, page):
         """Ein Zeitstempel in der Zukunft zeigt nicht 'in X Minuten'."""
@@ -570,26 +655,37 @@ class TestF8RefreshOffline:
         assert "fehlgeschlagen" in ergebnis["toast"], ergebnis
 
     def test_live_daten_fehler_werden_als_veraltet_markiert(self, page):
-        """Auch ohne Embedded-Daten wird ein Fehlschlag sichtbar gemacht."""
+        """Live-Daten + Fehlschlag bleiben offline=false, gelten aber als veraltet."""
         ergebnis = page.evaluate(
             """async () => {
-                state.quakes = [{id:'x', time:Date.now(), mag:4, depth:10, place:'p'}];
+                const jetzt = Date.now();
+                state.quakes = [{id:'x', time:jetzt-60000, mag:4, depth:10, place:'p'}];
                 state.offline = false;
-                state.lastRefresh = Date.now() - 60000;
+                state.stale = false;
+                state.refNow = jetzt;
+                state.lastRefresh = jetzt - 60000;
                 state.timeline = {active:false};
                 window.fetchFeeds = async () => { throw new Error('offline'); };
                 await doRefresh();
+                renderKPIs();
                 return {
                     offline: state.offline,
+                    stale: state.stale,
                     banner: document.querySelector('#offlineBanner').style.display,
                     gen: document.querySelector('#offlineGen').textContent,
+                    badge: document.querySelector('#liveBadge').textContent,
+                    kpiSub: document.querySelector('#kpi24hSub').textContent,
                     ringError: document.querySelector('#refreshRing').classList.contains('error')
                 };
             }"""
         )
-        assert ergebnis["offline"] is True, ergebnis
+        assert ergebnis["offline"] is False, f"Live-Daten falsch als Demo markiert: {ergebnis}"
+        assert ergebnis["stale"] is True, ergebnis
         assert ergebnis["banner"] == "block", ergebnis
         assert "Live-Stand" in ergebnis["gen"], ergebnis
+        assert ergebnis["badge"] != "DEMO", f"Live-Daten als DEMO ausgezeichnet: {ergebnis}"
+        assert ergebnis["badge"] == "ALT", ergebnis
+        assert ergebnis["kpiSub"] == "letzter Live-Stand (veraltet)", ergebnis
         assert ergebnis["ringError"] is True, ergebnis
 
     def test_erfolg_setzt_now_entfernt_fehler(self, page):
@@ -629,3 +725,42 @@ class TestF8RefreshOffline:
         assert ergebnis["banner"] == "none", ergebnis
         assert ergebnis["ringError"] is False, ergebnis
         assert ergebnis["badge"] == "LIVE", ergebnis
+
+    def test_erfolg_nach_veraltet_setzt_stale_zurueck(self, page):
+        """Erfolgreicher Abruf loescht stale, Banner, ALT-Badge und Offline-Punkt."""
+        ergebnis = page.evaluate(
+            """async () => {
+                const jetzt = Date.now();
+                state.quakes = [{id:'alt', time:jetzt-60000, mag:4, depth:10, place:'p'}];
+                state.quakeIndex = new Map([['alt', state.quakes[0]]]);
+                state.offline = false;
+                state.stale = true;
+                state.refNow = jetzt;
+                state.lastRefresh = jetzt - 60000;
+                state.timeline = {active:false};
+                document.querySelector('#offlineBanner').style.display = 'block';
+                document.querySelector('#liveBadge').textContent = 'ALT';
+                document.querySelector('#liveDot').classList.add('off');
+                window.applyFilters = () => {};
+                window.scheduleSwarms = () => {};
+                window.alarmCheck = () => {};
+                window.fetchFeeds = async () => ({ok:1, quakes:[
+                    {id:'n1', time:jetzt, lat:10, lon:20, place:'Neu', mag:4.2,
+                     magKnown:true, depth:10, depthKnown:true, tsu:0, net:'us',
+                     url:'https://e', alert:'', swarm:-1}
+                ]});
+                await doRefresh();
+                return {
+                    offline: state.offline,
+                    stale: state.stale,
+                    banner: document.querySelector('#offlineBanner').style.display,
+                    badge: document.querySelector('#liveBadge').textContent,
+                    dotOff: document.querySelector('#liveDot').classList.contains('off')
+                };
+            }"""
+        )
+        assert ergebnis["offline"] is False, ergebnis
+        assert ergebnis["stale"] is False, ergebnis
+        assert ergebnis["banner"] == "none", ergebnis
+        assert ergebnis["badge"] == "LIVE", ergebnis
+        assert ergebnis["dotOff"] is False, ergebnis

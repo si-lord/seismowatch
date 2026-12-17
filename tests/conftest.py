@@ -55,6 +55,7 @@ FUNKTIONEN = [
     "loadEmbedded",
     "quakeFC",
     "filterQuakes",
+    "applyFilters",
     "setTimeFilter",
     "quakeSourceOptions",
     "quakeClusterLayerSpecs",
@@ -91,7 +92,7 @@ KONSTANTEN = [
     "REFRESH_MS",
     "FAIL_RETRY_MS",
     "feedErrors",
-    "PILLAR_CAP",
+    "MAX_SAEULEN",
     "CLUSTER_RADIUS",
     "CLUSTER_MAX_ZOOM",
 ]
@@ -127,6 +128,18 @@ def _hole_konstante(code: str, name: str) -> str:
     if ende < 0:
         raise RuntimeError(f"Konstante {name} nicht sauber abgeschlossen")
     return code[start:ende + 1]
+
+
+def _hole_default_filters(code: str) -> str:
+    """Schneidet das echte filters-Objekt aus der state-Deklaration in index.html."""
+    state_quelle = _hole_konstante(code, "state")
+    treffer = re.findall(r"\bfilters\s*:\s*(\{[^{}]*\})", state_quelle)
+    if len(treffer) != 1:
+        raise RuntimeError(
+            "Filter-Defaults nicht eindeutig in state gefunden "
+            f"({len(treffer)} Treffer)"
+        )
+    return treffer[0]
 
 
 def _hole_funktion(code: str, name: str) -> str:
@@ -322,6 +335,9 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
             window.updateSwarmMarkers = window.updateSwarmMarkers || function(){};
         }"""
     )
+
+    default_filters = _hole_default_filters(app_code)
+    page.evaluate(f"() => {{ window.state.filters = {default_filters}; }}")
 
     skripte = []
     for name in KONSTANTEN:

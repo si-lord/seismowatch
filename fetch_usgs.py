@@ -6,8 +6,12 @@ Zweck: Der Browser braucht kein Internet, um Erdbeben zu sehen - der Server
 aus. Faellt der Cron aus, fällt die Seite auf die externe USGS-API bzw. den
 eingebetteten Snapshot zurueck.
 """
-import json, os, sys, time, urllib.request
-from datetime import datetime, timezone
+import json
+import os
+import sys
+import time
+import urllib.request
+from datetime import UTC, datetime
 
 BASE = "/home/silord/WebServer/earthquake-world/data"
 FEEDS = [
@@ -26,7 +30,7 @@ def main() -> int:
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 gj = json.load(r)
-        except Exception as e:
+        except urllib.error.URLError as e:
             print(f"FEHLER {url}: {e}", file=sys.stderr)
             return 1
         for f in gj.get("features") or []:
@@ -35,7 +39,7 @@ def main() -> int:
                 seen.add(fid)
                 feats.append(f)
     out = {
-        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "generated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         "generated_epoch_ms": int(time.time() * 1000),
         "type": "FeatureCollection",
         "features": feats,

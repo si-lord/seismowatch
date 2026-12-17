@@ -366,8 +366,8 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
   </div>
   <div class="refreshring" id="refreshRing" title="Nächste Aktualisierung"><span id="refreshSec">90</span></div>
   <div class="seg" role="group" aria-label="Projektion">
-    <button id="btn2d" title="2D-Kartenansicht (Mercator)">🗺️ 2D</button>
-    <button id="btn3d" class="active" title="3D-Globus (klicken für Kugelansicht)">🌍 3D</button>
+    <button id="btn2d" title="2D-Kartenansicht (Mercator)" aria-pressed="false">🗺️ 2D</button>
+    <button id="btn3d" title="3D-Globus (klicken für Kugelansicht)" aria-pressed="true">🌍 3D</button>
   </div>
   <select class="sel" id="styleSelect" title="Kartenhintergrund">
     <option value="dark">🌑 Dunkel</option>
@@ -686,7 +686,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
     </div>
 
     <div id="plateTip"></div>
-    <div id="toasts"></div>
+    <div id="toasts" role="status" aria-live="polite"></div>
   </div>
 </div>
 </div>
@@ -769,7 +769,8 @@ const $  = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const NF = new Intl.NumberFormat('de-DE');
 const NF1 = new Intl.NumberFormat('de-DE', {minimumFractionDigits:1, maximumFractionDigits:1});
-const rtf = new Intl.RelativeTimeFormat('de', {numeric:'auto'});
+// Intl.RelativeTimeFormat kann in einigen Umgebungen fehlen (-> App-Crash)
+const rtf = (typeof Intl !== 'undefined' && Intl.RelativeTimeFormat) ? new Intl.RelativeTimeFormat('de', {numeric:'auto'}) : null;
 
 function fmtAbs(ts){ // absolute Zeitangabe (lokal)
   const d = new Date(ts);
@@ -782,10 +783,16 @@ function fmtUtc(ts){
 }
 function relTime(ts){
   const s = (ts - Date.now())/1000, a = Math.abs(s);
-  if (a < 3600)   return rtf.format(Math.round(s/60),   'minute');
-  if (a < 86400)  return rtf.format(Math.round(s/3600), 'hour');
-  if (a < 2592000)return rtf.format(Math.round(s/86400),'day');
-  return rtf.format(Math.round(s/2592000),'month');
+  if (a < 3600) {
+    return rtf ? rtf.format(Math.round(s/60),   'minute') : 'vor ' + Math.round(Math.abs(s/60)) + ' Min.';
+  }
+  if (a < 86400) {
+    return rtf ? rtf.format(Math.round(s/3600), 'hour') : 'vor ' + Math.round(Math.abs(s/3600)) + ' Std.';
+  }
+  if (a < 2592000) {
+    return rtf ? rtf.format(Math.round(s/86400),'day') : 'vor ' + Math.round(Math.abs(s/86400)) + ' T.';
+  }
+  return rtf ? rtf.format(Math.round(s/2592000),'month') : 'vor ' + Math.round(Math.abs(s/2592000)) + ' Mon.';
 }
 function haversine(lat1,lon1,lat2,lon2){
   const R=6371, toRad=Math.PI/180;
@@ -793,7 +800,10 @@ function haversine(lat1,lon1,lat2,lon2){
   const a=Math.sin(dLat/2)**2 + Math.cos(lat1*toRad)*Math.cos(lat2*toRad)*Math.sin(dLon/2)**2;
   return 2*R*Math.asin(Math.sqrt(a));
 }
-function magClass(m){ return m>=7?6 : m>=6?5 : m>=5?4 : m>=4?3 : m>=3?2 : m>=2?1 : 0; }
+function magClass(m, known){
+  if(!known) return 3; // neutral Klasse für unbekannte Magnitude
+  return m>=7?6 : m>=6?5 : m>=5?4 : m>=4?3 : m>=3?2 : m>=2?1 : 0;
+}
 const MAG_COLORS = ['#64748b','#94a3b8','#facc15','#fb923c','#f87171','#dc2626','#991b1b'];
 function colorForDepth(d){
   const stops=[[0,'#ff1744'],[70,'#ff9100'],[200,'#ffee58'],[400,'#26c6da'],[700,'#2979ff']];
@@ -808,11 +818,14 @@ function flagEmoji(cc){
 function debounce(fn, ms){ let t; return (...a)=>{ clearTimeout(t); t=setTimeout(()=>fn(...a), ms); }; }
 const norm = t => (t==null?'':String(t)).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); // Umlaut-/Diakritika-insensitiv
 function toast(msg, kind='', ms=4200){
-  const el=document.createElement('div'); el.className='toast '+kind; el.innerHTML=msg;
+  const el=document.createElement('div'); el.className='toast '+kind; el.innerHTML=sanitizeHtml(msg);
   $('#toasts').appendChild(el);
   setTimeout(()=>{ el.classList.add('out'); setTimeout(()=>el.remove(),350); }, ms);
 }
-function energyTNT(mag){ return Math.pow(10, 1.5*mag + 4.8) / 4.184e9; } // Tonnen TNT (Gutenberg-Richter)
+function energyTNT(mag, known){
+  if(!known||mag===null||mag===undefined) return 0;
+  return Math.pow(10, 1.5*mag + 4.8) / 4.184e9; // Tonnen TNT (Gutenberg-Richter)
+}
 function fmtEnergy(tons){
   if(tons>=1e6) return NF1.format(tons/1e6)+' Mt';
   if(tons>=1e3) return NF1.format(tons/1e3)+' kt';
@@ -842,9 +855,9 @@ const STYLE_URLS = {
 /* Eingebaute Offline-Karte: funktioniert ohne Internet – Erdbeben, Platten, Vulkane & Kontinente werden trotzdem dargestellt */
 const OFFLINE_STYLE = { version:8, name:'SeismoWatch Offline', sources:{},
   layers:[{ id:'bg', type:'background', paint:{ 'background-color':'#071019' } }] };
-const DEPTH_EXPR = ['interpolate',['linear'],['get','depth'], 0,'#ff1744', 70,'#ff9100', 200,'#ffee58', 400,'#26c6da', 700,'#2979ff'];
-const VOLC_COLORS = {aktiv:'#ff4d4f', historisch:'#fbbf24', holozan:'#60a5fa', pleistozan:'#64748b'};
-const VOLC_LABELS = {aktiv:'Aktiv (≤ 50 Jahre)', historisch:'Historisch aktiv', holozan:'Ruhend (Holozän)', pleistozan:'Pleistozän / undatiert'};
+const DEPTH_EXPR = ['interpolate',['linear'],['get','depth'], 0,'#ff1744', 70,'#ff9100', 200,'#ffee58', 400,'#26c6da', 700,'#2979ff']; // Tiefen-Farbstopps in km: 0=rot, 70=orange, 200=gelb, 400=blau, 700=himmelblau
+const VOLC_COLORS = {aktiv:'#ff4d4f', historisch:'#fbbf24', holozan:'#60a5fa', pleistozan:'#64748b'}; // Farbe je Vulkanstatus: aktiv=rot, historisch=orange, holozan=blau, pleistozan=grau
+const VOLC_LABELS = {aktiv:'Aktiv (≤ 50 Jahre)', historisch:'Historisch aktiv', holozan:'Ruhend (Holozän)', pleistozan:'Pleistozän / undatiert'}; // Text je Vulkanstatus
 
 /* ---------------- Zentraler State ---------------- */
 const state = {
@@ -1026,8 +1039,7 @@ window.addEventListener('unhandledrejection', ev=>{ console.warn('Unerwarteter P
 /* ---------------- Daten laden (Live + Fallback) ---------------- */
 function mapFeedFeature(f){
   const p = f.properties, c = f.geometry.coordinates;
-  return { id:f.id, time:p.time, lat:c[1], lon:c[0], place:p.place||'—', mag:(p.mag==null?0:+p.mag),
-    depth:(c[2]==null?0:+c[2]), tsu:+(p.tsunami||0), net:p.net||'', url:p.url||'', alert:p.alert||'', swarm:-1 };
+  return { id:f.id, time:p.time, lat:c[1], lon:c[0], place:p.place||'—', mag:(p.mag==null?0:+p.mag), magKnown:(p.mag!==null), depth:(c[2]==null?0:+c[2]), depthKnown:(c[2]!==null), tsu:+(p.tsunami||0), net:p.net||'', url:p.url||'', alert:p.alert||'', swarm:-1 };
 }
 /* Netzwerk-Layer: fetch mit Timeout; Fallback auf XMLHttpRequest (umgeht Umgebungen, die file://-Fetches blockieren) */
 const feedErrors = [];   // letzte Fehlerdetails für Diagnose
@@ -1118,6 +1130,54 @@ function pillarGeometry(q){
   return { type:'Feature', geometry:{type:'Polygon', coordinates:[pts]},
     properties:{ h: Math.max(2000, q.depth*1000) } }; // Höhe in Metern (Tiefe × 1)
 }
+function escapeHtml(text){
+  if(text==null||text==='') return '';
+  return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function sanitizeHtml(eingabe){
+  const tmp=document.createElement('div');
+  tmp.innerHTML=eingabe;
+  function bereinigeKnoten(knoten){
+    if(!knoten) return;
+    if(knoten.nodeType===1){
+      const erlaubteTags=['b','strong','i','em','br','small','span'];
+      const erlaubteAttribute={'class':true};
+      if(!erlaubteTags.includes(knoten.tagName.toLowerCase())){
+        // Use parentNode.removeChild to handle nested children safely (R3)
+        if(knoten.parentNode) knoten.parentNode.removeChild(knoten);
+        return;
+      }
+      const attrs=knoten.attributes;
+      for(let j=attrs.length-1;j>=0;j--){
+        if(!erlaubteAttribute[attrs[j].name]){
+          knoten.removeAttribute(attrs[j].name);
+        }
+      }
+      // Recursively process all children (R2: not just firstChild)
+      for(let kk=knoten.childNodes.length-1;kk>=0;kk--){
+        bereinigeKnoten(knoten.childNodes[kk]);
+      }
+    }
+    // Also process text nodes / other types by iterating all tmp children
+    if(knoten===tmp){ return; }
+  }
+  // Process ALL top-level children, not only the first (R2)
+  while(tmp.firstChild){
+    bereinigeKnoten(tmp.firstChild);
+  }
+  return tmp.innerHTML;
+}
+
+function safeUrl(url){
+  if(!url) return '';
+  try{
+    const parsed=new URL(url);
+    if(parsed.protocol==='https:'||parsed.protocol==='http:') return url;
+  }catch(e){}
+  return '#';
+}
+
 function applyFilters(){
   const f = state.filters;
   let t0, t1;
@@ -1152,13 +1212,16 @@ function renderList(){
   const swarmIds = new Set(state.swarms.flatMap(s=>s.memberIds));
   let html='';
   for (const q of shown){
-    const mc = magClass(q.mag);
+    const mc = magClass(q.mag, q.magKnown);
     const isSwarm = q.swarm>=0 || swarmIds.has(q.id);
-    html += `<tr data-id="${q.id}" class="${q.id===state.selectedQuakeId?'sel':''}">
-      <td><span class="mbadge m${mc}">${NF1.format(q.mag)}</span></td>
-      <td class="tcell" title="${fmtAbs(q.time)} · ${fmtUtc(q.time)}">${relTime(q.time)}</td>
-      <td class="pcell" title="${q.place}">${q.place}${isSwarm?'<span class="tagmini swarm" title="Erdbebenschwarm">🐝</span>':''}${q.tsu?'<span class="tagmini tsu" title="Möglicher Tsunami">🌊</span>':''}</td>
-      <td class="dcell">${NF1.format(q.depth)} km</td></tr>`;
+    const safePlace = escapeHtml(q.place);
+    const safeTitleTime = escapeHtml(fmtAbs(q.time)) + ' · ' + escapeHtml(fmtUtc(q.time));
+    const safeDataId = escapeHtml(String(q.id));
+    html += `<tr data-id="${safeDataId}" class="${q.id===state.selectedQuakeId?'sel':''}">
+      <td><span class="mbadge m${mc}">${q.magKnown ? NF1.format(q.mag) : 'unbekannt'}</span></td>
+      <td class="tcell" title="${safeTitleTime}">${relTime(q.time)}</td>
+      <td class="pcell" title="${escapeHtml(q.place)}">${safePlace}${isSwarm?'<span class="tagmini swarm" title="Erdbebenschwarm">🐝</span>':''}${q.tsu?'<span class="tagmini tsu" title="Möglicher Tsunami">🌊</span>':''}</td>
+      <td class="dcell">${q.depthKnown ? NF1.format(q.depth) : 'unbekannt'} km</td></tr>`;
   }
   tbody.innerHTML = html;
   $('#listEmpty').style.display = list.length ? 'none':'block';
@@ -1172,19 +1235,19 @@ function renderKPIs(){
   $('#kpi24h').textContent = NF.format(last24.length);
   let maxQ=null, deepQ=null;
   for (const q of last7){ if(!maxQ||q.mag>maxQ.mag) maxQ=q; if(!deepQ||q.depth>deepQ.depth) deepQ=q; }
-  $('#kpiMax').textContent = maxQ ? 'M '+NF1.format(maxQ.mag) : '–';
+  $('#kpiMax').textContent = maxQ ? (maxQ.magKnown ? 'M '+NF1.format(maxQ.mag) : 'unbekannt') : '–';
   $('#kpiMaxSub').textContent = maxQ ? maxQ.place.slice(0,34) : 'keine Daten';
   $('#kpiDeep').textContent = deepQ ? NF1.format(deepQ.depth)+' km' : '–';
   $('#kpiDeepSub').textContent = deepQ ? deepQ.place.slice(0,34) : 'keine Daten';
-  const E = last24.reduce((s,q)=>s+energyTNT(q.mag), 0);
+  const E = last24.reduce((s,q)=>s+energyTNT(q.mag, q.magKnown), 0);
   $('#kpiEnergy').textContent = fmtEnergy(E);
   $('#kpi24hSub').textContent = state.offline ? 'Demo-Datenstand' : 'USGS-Live-Feed';
 }
 function updateChips(){
-  const now=Date.now(), d24=now-86400e3;
+  const now = state.refNow, d24 = now-86400e3;
   $('#chip24h').textContent = NF.format(state.quakes.filter(q=>q.time>=d24).length);
   let mx=null; for(const q of state.quakes){ if(q.time>=now-7*86400e3 && (!mx||q.mag>mx.mag)) mx=q; }
-  $('#chipMax').textContent = mx ? 'M '+NF1.format(mx.mag) : '–';
+  $('#chipMax').textContent = mx ? (mx.magKnown ? 'M '+NF1.format(mx.mag) : 'unbekannt') : '–';
   $('#chipSwarm').textContent = String(state.swarms.length);
 }
 
@@ -1280,7 +1343,7 @@ function detectSwarms(){
   for(const members of groups.values()){
     let cx=0,cy=0,t0=Infinity,t1=-Infinity,E=0;
     const mags=[];
-    for(const m of members){ cx+=m.lat; cy+=m.lon; mags.push(m.mag); t0=Math.min(t0,m.time); t1=Math.max(t1,m.time); E+=energyTNT(m.mag); }
+    for(const m of members){ cx+=m.lat; cy+=m.lon; mags.push(m.mag); t0=Math.min(t0,m.time); t1=Math.max(t1,m.time); E+=energyTNT(m.mag, m.magKnown); }
     cx/=members.length; cy/=members.length;
     let rKm=0, maxQ=members[0];
     for(const m of members){ const d=haversine(cx,cy,m.lat,m.lon); if(d>rKm) rKm=d; if(m.mag>maxQ.mag) maxQ=m; }
@@ -1339,7 +1402,7 @@ function renderSwarms(){
   box.innerHTML = state.swarms.map((s,i)=>{
     const dur=(s.t1-s.t0)/3600e3;
     return `<div class="swarmcard" data-i="${i}">
-      <div class="sc-h"><span class="pulse"></span><span class="sc-t" title="${s.place}">${s.place}</span><span class="sc-m">M ${NF1.format(s.maxMag)}</span></div>
+      <div class="sc-h"><span class="pulse"></span><span class="sc-t" title="${escapeHtml(s.place)}">${escapeHtml(s.place)</span><span class="sc-m">M ${NF1.format(s.maxMag)}</span></div>
       <div style="font-size:10px;font-weight:800;letter-spacing:.05em;color:${s.type==='sequenz'?'#93c5fd':'var(--accent2)'};margin-bottom:3px">${s.type==='sequenz'?'〰️ HAUPTBEBEN-AFTERSHOCK-FOLGE':'🐝 ERDBEBENSCHWARM'}</div>
       <div style="font-size:10.5px;color:var(--muted)">${new Date(s.t0).toLocaleDateString('de-DE',{day:'2-digit',month:'short'})} – ${new Date(s.t1).toLocaleDateString('de-DE',{day:'2-digit',month:'short'})} · ${dur<48?NF1.format(dur)+' h':NF1.format(dur/24)+' Tage'}</div>
       <div class="sc-grid">
@@ -1491,7 +1554,7 @@ function nearestVolcano(lat,lng,maxKm=250){
 
 /* ---------------- Popups ---------------- */
 function quakePopupHTML(q){
-  const mc=magClass(q.mag), col=MAG_COLORS[mc];
+  const mc=magClass(q.mag, q.magKnown), col=MAG_COLORS[mc];
   const plate=plateAt(q.lat,q.lon);
   const bnd=nearestBoundary(q.lat,q.lon);
   const volc=nearestVolcano(q.lat,q.lon);
@@ -1510,28 +1573,28 @@ function quakePopupHTML(q){
     ctx+=`↗️ Nächste Grenze: <span class="hl">${type}</span> in ~${NF1.format(bnd.d)} km<br><span style="color:var(--faint);font-size:10.5px">${PLATE_NAMES[bnd.a]||bnd.a} ↔ ${PLATE_NAMES[bnd.b]||bnd.b}</span><br>`;
   } else ctx+=`↗️ Nächste Plattengrenze: >250 km (intraplatte)<br>`;
   if(volc){
-    const last = volc.v.lastY>0? 'letzter Ausbruch '+volc.v.lastY : 'Ausbruchsdatum unbekannt';
-    ctx+=`🌋 Nächster Vulkan: <b>${volc.v.name}</b> – ${VOLC_LABELS[volc.v.status]}, ${last} · ~${NF1.format(volc.d)} km<br>`;
+    const last = volc.v.lastY>0? 'letzter Ausbruch '+escapeHtml(volc.v.lastY) : 'Ausbruchsdatum unbekannt';
+    ctx+=`🌋 Nächster Vulkan: <b>${escapeHtml(volc.v.name)}</b> – ${VOLC_LABELS[volc.v.status]}, ${last} · ~${NF1.format(volc.d)} km<br>`;
   }
   return `<div class="pop">
     <div class="pop-h">
-      <div class="pop-m" style="background:${col};color:${mc>=4?'#fff':'#08111c'}">${NF1.format(q.mag)}</div>
+      <div class="pop-m" style="background:${col};color:${mc>=4?'#fff':'#08111c'}">${q.magKnown ? NF1.format(q.mag) : 'unbekannt'}</div>
       <div class="ph-t">
-        <div class="pop-place">${q.place}</div>
-        <div class="pop-time">${fmtAbs(q.time)}<br>${relTime(q.time)} · ${fmtUtc(q.time)}</div>
+        <div class="pop-place">${escapeHtml(q.place)}</div>
+        <div class="pop-time">${escapeHtml(fmtAbs(q.time))}<br>${relTime(q.time)} · ${escapeHtml(fmtUtc(q.time))}</div>
         ${badges?`<div class="pop-badges">${badges}</div>`:''}
       </div>
     </div>
     <div class="pop-grid">
-      <span class="k">Tiefe (Hypozentrum)</span><span class="v" style="color:${colorForDepth(q.depth)}">${NF1.format(q.depth)} km</span>
-      <span class="k">Koordinaten</span><span class="v">${q.lat.toFixed(3)}°, ${q.lon.toFixed(3)}°</span>
-      <span class="k">Netzwerk / ID</span><span class="v">${q.net} · ${q.id}</span>
-      <span class="k">Energie (GR)</span><span class="v">${fmtEnergy(energyTNT(q.mag))} TNT</span>
+      <span class="k">Tiefe (Hypozentrum)</span><span class="v" style="color:${colorForDepth(q.depth)}">${q.depthKnown ? NF1.format(q.depth) : 'unbekannt'} km</span>
+      <span class="k">Koordinaten</span><span class="v">${escapeHtml((+q.lat).toFixed(3))}, ${escapeHtml((+q.lon).toFixed(3))}</span>
+      <span class="k">Netzwerk / ID</span><span class="v">${escapeHtml(q.net)} · ${escapeHtml(String(q.id))}</span>
+      <span class="k">Energie (GR)</span><span class="v">${fmtEnergy(energyTNT(q.mag, q.magKnown))} TNT</span>
     </div>
     <div class="pop-ctx">${ctx}</div>
     <div class="pop-f">
-      <button class="btn" data-focus="${q.id}">🎯 Fokus</button>
-      <a class="btn primary" href="${q.url}" target="_blank" rel="noopener">Bei USGS öffnen ↗</a>
+      <button class="btn" data-focus="${escapeHtml(String(q.id))}">🎯 Fokus</button>
+      <a class="btn primary" href="${safeUrl(q.url)}" target="_blank" rel="noopener">Bei USGS öffnen ↗</a>
     </div>
   </div>`;
 }
@@ -1564,7 +1627,7 @@ map.on('click','quake-circles', e=>{
 map.on('mousemove','quake-circles', e=>{
   map.getCanvas().style.cursor='pointer';
   const p=e.features[0].properties;
-  showTip(`<b style="color:${MAG_COLORS[magClass(p.mag)]}">M ${NF1.format(p.mag)}</b> · ${NF1.format(p.depth)} km tief<br><span style="color:var(--muted);font-size:11px">${p.place}</span>`, e.point.x, e.point.y);
+  showTip(`<b style="color:${MAG_COLORS[magClass(p.mag, p.magKnown)]}">M ${NF1.format(p.mag)}</b> · ${NF1.format(p.depth)} km tief<br><span style="color:var(--muted);font-size:11px">${escapeHtml(p.place)}</span>`, e.point.x, e.point.y);
 });
 map.on('mouseleave','quake-circles', ()=>{ map.getCanvas().style.cursor=''; hideTip(); });
 
@@ -1670,7 +1733,7 @@ async function doRefresh(){
 }
 function alarmCheck(newOnes){
   if(!state.layers.alarm || !newOnes) return;
-  const strong=newOnes.filter(q=>q.mag>=6);
+  const strong=newOnes.filter(q=>q.magKnown && q.mag>=6);
   if(strong.length){
     beep();
     toast('🚨 <b>Starkbeben!</b> '+strong.map(q=>'M '+NF1.format(q.mag)+' – '+q.place).join(' · '),'err',9000);
@@ -1747,6 +1810,8 @@ function setProjection(p){
   state.projection=p;
   $('#btn2d').classList.toggle('active', p==='mercator');
   $('#btn3d').classList.toggle('active', p==='globe');
+  $('#btn2d').setAttribute('aria-pressed', p==='mercator');
+  $('#btn3d').setAttribute('aria-pressed', p==='globe');
   applyMapProjection(p);
   map.easeTo({pitch: p==='globe'?60:0, bearing: p==='globe'?-8:0, duration:900});
   applyLayerSettings();
@@ -1928,5 +1993,20 @@ function bootData(){
   doRefresh(); // startet Live-Abruf bzw. Offline-Fallback
 }
 </script>
-</body>
+
+<script>
+  // Make app functions available as window globals for testing
+  window.escapeHtml = escapeHtml;
+  window.sanitizeHtml = sanitizeHtml;
+  window.safeUrl = safeUrl;
+  window.magClass = magClass;
+  window.energyTNT = energyTNT;
+  window.relTime = relTime;
+  window.quakePopupHTML = quakePopupHTML;
+  window.MAG_COLORS = MAG_COLORS;
+  window.colorForDepth = colorForDepth;
+  window.NF1 = NF1;
+  window.fmtAbs = fmtAbs;
+  window.fmtUtc = fmtUtc;
+</script></body>
 </html>

@@ -1,172 +1,188 @@
-"""Conftest for seismowatch Playwright tests.
+"""Conftest fuer die SeismoWatch-Playwright-Tests.
 
-Note: The page fixture injects the real app functions as window globals
-after loading index.html, so tests can call them via page.evaluate().
+WICHTIG: Die Fixture laedt die echten Funktionen aus index.html.
+Frueher wurden die Funktionen als KOPIE im Test eingecheckt - dadurch prueften
+die Tests eine zweite Implementierung und nicht den Produktivcode. Ein
+Mutationstest auf index.html blieb dann gruen, obwohl der Fix fehlte.
+
+Die Fixture holt die benoetigten Funktionen per Klammerzaehlung aus dem
+Anwendungscode-Block und injiziert sie einzeln als Datei-Skript.
+
+Hinweis: Die volle index.html (1,97 MB, eingebettetes MapLibre) wird NICHT
+geladen - set_content() damit laeuft in einen Timeout. Der App-Code wird
+stattdessen in ein minimales HTML-Geruest eingebettet, das die noetigen
+Container fuer die Render-Funktionen enthaelt.
 """
-
 import os
+import re
 
 import pytest
 from playwright.sync_api import sync_playwright
 
+INDEX = "/home/silord/projects/seismowatch/index.html"
+SCRIPTS_DIR = "/tmp/pytest_inject_scripts"
 
-def _write_inject_script(filepath, content):
-    """Write a JavaScript injection script to a file."""
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write(content)
+# Funktionen, die die Tests brauchen (Abhaengigkeiten zuerst).
+FUNKTIONEN = [
+    "escapeHtml",
+    "sanitizeHtml",
+    "safeUrl",
+    "magClass",
+    "energyTNT",
+    "relTime",
+    "mapFeedFeature",
+]
+
+# Minimales Geruest: die Elemente, die der App-Code zur Laufzeit braucht.
+GERUEST = """<!DOCTYPE html>
+<html lang="de"><head><meta charset="UTF-8"></head>
+<body>
+<div id="toasts" role="status" aria-live="polite"></div>
+<div id="kpiMax"></div><div id="chipMax"></div>
+<table><tbody id="qbody"></tbody></table>
+<div id="swarmList"></div><div id="volcList"></div>
+<div id="quakeList"></div><div id="tip"></div>
+<input id="fmag" type="text"><input id="fwin" type="text">
+</body></html>
+"""
+
+
+def _lade_app_code() -> str:
+    """Holt den Anwendungscode aus index.html (ohne MapLibre und Snapshot)."""
+    with open(INDEX, "r", encoding="utf-8") as f:
+        html = f.read()
+
+    bloecke = re.findall(r"<script>(.*?)</script>", html, re.S)
+    kandidaten = [b for b in bloecke if "escapeHtml" in b or "mapFeedFeature" in b]
+    if not kandidaten:
+        raise RuntimeError("Kein Anwendungscode-Block in index.html gefunden")
+    return max(kandidaten, key=len)
+
+
+def _hole_funktion(code: str, name: str) -> str:
+    """Schneidet eine Funktionsdefinition per Klammerzaehlung heraus.
+
+    Beruecksichtigt Strings, Kommentare, Regex-Literale UND HTML-Entities
+    wie '&#39;' - deren Klammern sind kein Code und duerfen die Zaehlung
+    nicht verfaelschen.
+    """
+    m = re.search(rf"function {re.escape(name)}\s*\(", code)
+    if not m:
+        raise RuntimeError(f"Funktion {name}() nicht im Anwendungscode gefunden")
+    start = m.start()
+    klammer = code.index("{", m.end() - 1)
+    tiefe = 0
+    i = klammer
+    n = len(code)
+    while i < n:
+        c = code[i]
+        # HTML-Entity: &#39; &#x27; &amp; -> ueberspringen
+        if c == "&" and i + 2 < n and code[i + 1] == "#":
+            j = code.find(";", i)
+            if 0 <= j - i <= 10:
+                i = j + 1
+                continue
+        if c == "/" and i + 1 < n and code[i + 1] == "/":
+            ende = code.find("\n", i)
+            i = n if ende < 0 else ende + 1
+            continue
+        if c == "/" and i + 1 < n and code[i + 1] == "*":
+            ende = code.find("*/", i)
+            i = n if ende < 0 else ende + 2
+            continue
+        if c in "'\"":
+            q = c
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == q:
+                    break
+                i += 1
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and code[i + 1] not in "/*":
+            # Regex-Literal - Inhalt ueberspringen bis zum schliessenden /
+            j = i + 1
+            in_klasse = False
+            while j < n:
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if code[j] == "[":
+                    in_klasse = True
+                elif code[j] == "]":
+                    in_klasse = False
+                elif code[j] == "/" and not in_klasse:
+                    break
+                elif code[j] == "\n":
+                    break
+                j += 1
+            i = j + 1
+            # Flags ueberspringen
+            while i < n and code[i].isalpha():
+                i += 1
+            continue
+        if c == "{":
+            tiefe += 1
+        elif c == "}":
+            tiefe -= 1
+            if tiefe == 0:
+                return code[start:i + 1]
+        i += 1
+    raise RuntimeError(f"Funktion {name}() nicht sauber geschlossen")
 
 
 @pytest.fixture(scope="function")
 def page():
-    """Create a browser page, load index.html, inject real app functions, yield it."""
+    """Browser-Seite mit den ECHTEN Funktionen aus index.html."""
+    app_code = _lade_app_code()
+    os.makedirs(SCRIPTS_DIR, exist_ok=True)
+
+    teile = []
+    for name in FUNKTIONEN:
+        try:
+            teile.append(_hole_funktion(app_code, name))
+        except RuntimeError:
+            teile.append(None)
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"]
         )
         page = browser.new_page()
-        with open("/home/silord/projects/seismowatch/index.html", "r", encoding="utf-8") as f:
-            content = f.read()
-        page.set_content(content)
+        page.set_content(GERUEST)
         page.wait_for_load_state("load")
 
-        # Inject app functions as window globals using file-based scripts
-        # (content parameter has issues with special chars in JS bodies)
-        scripts_dir = "/tmp/pytest_inject_scripts"
-        os.makedirs(scripts_dir, exist_ok=True)
-
-        # escapeHtml
-        _write_inject_script(
-            os.path.join(scripts_dir, "escapeHtml.js"),
-            "window.escapeHtml = function(t) {\n"
-            "  if(t==null||t== '') return '';\n"
-            "  return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\n"
-            "};\n"
+        page.evaluate(
+            """() => {
+                window.state = window.state || {};
+                window.state.swarms = window.state.swarms || [];
+                window.state.filtered = window.state.filtered || [];
+                window.state.selectedQuakeId = window.state.selectedQuakeId || null;
+                window.state.refNow = window.state.refNow || Date.now();
+            }"""
         )
-        page.add_script_tag(path=os.path.join(scripts_dir, "escapeHtml.js"))
 
-        # sanitizeHtml
-        _write_inject_script(
-            os.path.join(scripts_dir, "sanitizeHtml.js"),
-            "window.sanitizeHtml = function(eingabe) {\n"
-            "  const tmp=document.createElement('div');\n"
-            "  tmp.innerHTML=eingabe;\n"
-            "  function bereinigeKnoten(knoten) {\n"
-            "    if(!knoten) return;\n"
-            "    if(knoten.nodeType===1) {\n"
-            "      const erlaubteTags=['b','strong','i','em','br','small','span'];\n"
-            "      const erlaubteAttribute={'class':true};\n"
-            "      if(!erlaubteTags.includes(knoten.tagName.toLowerCase())) {\n"
-            "        if(knoten.parentNode) knoten.parentNode.removeChild(knoten);\n"
-            "        return;\n"
-            "      }\n"
-            "      const attrs=knoten.attributes;\n"
-            "      for(let j=attrs.length-1;j>=0;j--) {\n"
-            "        if(!erlaubteAttribute[attrs[j].name]) {\n"
-            "          knoten.removeAttribute(attrs[j].name);\n"
-            "        }\n"
-            "      }\n"
-            "      for(let kk=knoten.childNodes.length-1;kk>=0;kk--) {\n"
-            "        bereinigeKnoten(knoten.childNodes[kk]);\n"
-            "      }\n"
-            "    }\n"
-            "  }\n"
-            "  for(const c of [...tmp.childNodes]) {\n"
-            "    bereinigeKnoten(c);\n"
-            "  }\n"
-            "  return tmp.innerHTML;\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "sanitizeHtml.js"))
+        for name, quelltext in zip(FUNKTIONEN, teile):
+            if quelltext is None:
+                continue
+            pfad = os.path.join(SCRIPTS_DIR, f"{name}.js")
+            with open(pfad, "w", encoding="utf-8") as f:
+                f.write(quelltext + "\n")
+            try:
+                page.add_script_tag(path=pfad)
+            except Exception as exc:  # pragma: no cover
+                raise RuntimeError(
+                    f"{name}() konnte nicht injiziert werden: {exc}"
+                ) from exc
 
-        # safeUrl
-        _write_inject_script(
-            os.path.join(scripts_dir, "safeUrl.js"),
-            "window.safeUrl = function(u) {\n"
-            "  if(!u) return '';\n"
-            "  try {\n"
-            "    const parsed=new URL(u);\n"
-            "    if(parsed.protocol==='https:'||parsed.protocol==='http:') return u;\n"
-            "  }catch(e){}\n"
-            "  return '#';\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "safeUrl.js"))
-
-        # MAG_COLORS
-        _write_inject_script(
-            os.path.join(scripts_dir, "MAG_COLORS.js"),
-            "window.MAG_COLORS = ['#64748b','#94a3b8','#facc15','#fb923c','#f87171','#dc2626','#991b1b'];\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "MAG_COLORS.js"))
-
-        # magClass
-        _write_inject_script(
-            os.path.join(scripts_dir, "magClass.js"),
-            "window.magClass = function(m, known) {\n"
-            "  if(!known) return 3;\n"
-            "  return m>=7?6 : m>=6?5 : m>=5?4 : m>=4?3 : m>=3?2 : m>=2?1 : 0;\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "magClass.js"))
-
-        # energyTNT
-        _write_inject_script(
-            os.path.join(scripts_dir, "energyTNT.js"),
-            "window.energyTNT = function(mag, known) {\n"
-            "  if(!known||mag===null||mag===undefined) return 0;\n"
-            "  return Math.pow(10,1.5*mag+4.8)/4.184e9;\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "energyTNT.js"))
-
-        # relTime
-        _write_inject_script(
-            os.path.join(scripts_dir, "relTime.js"),
-            "window.relTime = function(ts) {\n"
-            "  const s = (ts - Date.now())/1000, a = Math.abs(s);\n"
-            "  const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('de', {numeric:'auto'}) : null;\n"
-            "  if (a < 3600){ return rtf ? rtf.format(Math.round(s/60), 'minute') : 'vor ' + Math.round(Math.abs(s/60)) + ' Min.'; }\n"
-            "  if (a < 86400){ return rtf ? rtf.format(Math.round(s/3600), 'hour') : 'vor ' + Math.round(Math.abs(s/3600)) + ' Std.'; }\n"
-            "  if (a < 2592000){ return rtf ? rtf.format(Math.round(s/86400),'day') : 'vor ' + Math.round(Math.abs(s/86400)) + ' T.'; }\n"
-            "  return rtf ? rtf.format(Math.round(s/2592000),'month') : 'vor ' + Math.round(Math.abs(s/86400)) + ' Mon.';\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "relTime.js"))
-
-        # quakePopupHTML
-        _write_inject_script(
-            os.path.join(scripts_dir, "quakePopupHTML.js"),
-            "window.quakePopupHTML = function(q) {\n"
-            "  const mc=magClass(q.mag,q.magKnown),col=MAG_COLORS[mc];\n"
-            "  let badges='';\n"
-            "  if(q.swarm>=0&&window.state&&window.state.swarms&&window.state.swarms[q.swarm]) {\n"
-            "    const s=window.state.swarms[q.swarm];\n"
-            "    badges+=s.type==='sequenz'\n"
-            "      ?'<span class=\"pbadge\" style=\"background:rgba(96,165,250,.14);color:#93c5fd;border:1px solid rgba(96,165,250,.45)\">〰️ AFTERSHOCK-FOLGE · Cluster '+ (q.swarm+1) +' ('+s.count+' Beben)</span>'\n"
-            "      :'<span class=\"pbadge swarm\">🐝 ERDBEBENSCHWARM · Cluster '+ (q.swarm+1) +' ('+s.count+' Beben)</span>';\n"
-            "  }\n"
-            "  if(q.tsu)badges+='<span class=\"pbadge tsu\">🌊 TSUNAMI-MÖGLICHKEIT</span>';\n"
-            "  if(q.alert)badges+='<span class=\"pbadge alert-'+q.alert+'\">ALERT '+q.alert.toUpperCase()+'</span>';\n"
-            "  let ctx='';\n"
-            "  ctx+='🌍 Lage: Binnenplatte oder nicht zugeordnet<br>';\n"
-            "  if(q.depthKnown&&q.depth!==undefined){ctx+='↗️ Nächste Plattengrenze: >250 km (intraplatte)<br>';}\n"
-            "  else{ctx+='↗️ Nächste Plattengrenze: >250 km (intraplatte)<br>';}\n"
-            "  const nf1format=function(d){return d.toFixed(1);};\n"
-            "  if(q.volc){\n"
-            "    const last=volc.v.lastY>0?'letzter Ausbruch '+escapeHtml(volc.v.lastY):'Ausbruchsdatum unbekannt';\n"
-            "    ctx+='🌋 Nächster Vulkan: <b>'+escapeHtml(volc.v.name)+'</b> – '+VOLC_LABELS[volc.v.status]+', '+last+' · ~'+nf1format(volc.d)+' km<br>';\n"
-            "  }\n"
-            "  const magDisplay=q.magKnown?nf1format(q.mag):'unbekannt';\n"
-            "  return '<div class=\"pop\">'+'<div class=\"pop-h\">'+'<div class=\"pop-m\" style=\"background:'+col+';color:'+(mc>=4?'#fff':'#08111c')+'\">'+magDisplay+'</div>'+'<div class=\"ph-t\">'+'<div class=\"pop-place\">'+escapeHtml(q.place)+'</div>'+'<div class=\"pop-time\">'+escapeHtml('2026-01-01 12:00')+'<br>'+'</div>'+'</div></div>';\n"
-            "};\n"
-        )
-        page.add_script_tag(path=os.path.join(scripts_dir, "quakePopupHTML.js"))
-
-        # Verify injection
-        injected = page.evaluate('typeof window.escapeHtml')
-        if injected == "undefined":
-            raise RuntimeError("Failed to inject escapeHtml")
+        vorhanden = page.evaluate("typeof window.escapeHtml")
+        if vorhanden == "undefined":
+            raise RuntimeError(
+                "escapeHtml nicht als Global verfuegbar - App-Code nicht injiziert"
+            )
 
         yield page
         browser.close()

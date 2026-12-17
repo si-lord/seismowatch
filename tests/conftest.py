@@ -327,6 +327,7 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
             window.state.swarms = window.state.swarms || [];
             window.state.volcanoes = window.state.volcanoes || [];
             window.state.selectedQuakeId = window.state.selectedQuakeId || null;
+            window.state.stale = window.state.stale || false;
             window.state.refNow = window.state.refNow || Date.now();
             window.state.lastRefresh = window.state.lastRefresh || 0;
             window.state.filters = window.state.filters || {minMag:0,hours:24,dMin:0,dMax:9999,search:'',sort:'time-desc'};

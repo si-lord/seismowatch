@@ -884,6 +884,7 @@ const state = {
   selectedQuakeId: null,
   selectedPlate: null,
   offline: false,
+  stale: false,               // Live-Daten vorhanden, aber letzter Abruf fehlgeschlagen
   refNow: Date.now(),            // Bezugszeit fuer Filter/KPIs (im Demo-Modus = Stand des Snapshots)
   lastRefresh: 0,
   filters: { minMag:0, hours:24, dMin:0, dMax:9999, search:'', sort:'time-desc' },
@@ -1126,10 +1127,12 @@ function mergeQuakes(newList){
 }
 function loadEmbedded(){
   state.offline = true;
+  state.stale = false;   // Demo-Snapshot ist kein veralteter Live-Stand
   mergeQuakes(embeddedQuakes());
-  // F5: Referenzzeit ist die ECHTE aktuelle Uhrzeit, nicht der Snapshot-Stand.
-  // Der Datenstand wird separat ueber EMBED.generated (#embedGen/#offlineGen) angezeigt.
-  state.refNow = Date.now();
+  // Demo-Snapshot ist aelter als "jetzt": Zeitfilter auf den Stand des
+  // Snapshots beziehen, sonst faellt der 24h-Standardfilter alles weg.
+  const newest = state.quakes.reduce((m,q)=>Math.max(m,q.time||0), 0);
+  if (newest) state.refNow = newest + 1000;
   $('#offlineBanner').style.display='block';
   $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
   $('#liveDot').classList.add('off');
@@ -1344,7 +1347,8 @@ function renderKPIs(){
   $('#kpiDeepSub').textContent = deepQ ? String(deepQ.place||'—').slice(0,34) : (last7.length ? 'keine bekannten Werte' : 'keine Daten');
   const E = last24.reduce((s,q)=>s+energyTNT(q.mag, q.magKnown), 0);
   $('#kpiEnergy').textContent = fmtEnergy(E);
-  $('#kpi24hSub').textContent = state.offline ? 'Demo-Datenstand' : 'USGS-Live-Feed';
+  $('#kpi24hSub').textContent = state.offline ? 'Demo-Datenstand'
+    : (state.stale ? 'letzter Live-Stand (veraltet)' : 'USGS-Live-Feed');
 }
 function updateChips(){
   const now = state.refNow, d24 = now-86400e3;
@@ -1839,7 +1843,7 @@ function setTimeline(active){
   state.timeline.active=active;
   $('#timelineBar').classList.toggle('hidden', !active);
   const badge=$('#liveBadge');
-  badge.textContent = active ? 'ZEITRAFFER' : (state.offline?'DEMO':'LIVE');
+  badge.textContent = active ? 'ZEITRAFFER' : (state.offline?'DEMO':(state.stale?'ALT':'LIVE'));
   badge.classList.toggle('timelapse', active);
   if(active){ tlSetRange(); state.timeline.cursor=Number($('#tlSlider').value); }
   else { stopPlay(); state.timeline.cursor=Date.now(); }
@@ -1871,10 +1875,14 @@ async function doRefresh(){
     state.refNow = Date.now();   // F5: auch nach Live-Abruf echte Uhrzeit
     state.lastRefresh = Date.now();
     setRefreshError(false);
-    if(state.offline){
-      state.offline=false; $('#offlineBanner').style.display='none';
+    const warOffline = state.offline;
+    const warStale = state.stale;
+    state.offline = false;
+    state.stale = false;
+    if(warOffline || warStale){
+      $('#offlineBanner').style.display='none';
       $('#liveDot').classList.remove('off'); if(!state.timeline.active) $('#liveBadge').textContent='LIVE';
-      toast('📡 Live-Verbindung wiederhergestellt','ok');
+      if(warOffline) toast('📡 Live-Verbindung wiederhergestellt','ok');
     }
     applyFilters(); scheduleSwarms(); alarmCheck(newOnes);
     if(added>0) toast(`📡 <b>+${NF.format(added)}</b> neue Erdbeben im Feed`,'',3600);
@@ -1887,12 +1895,12 @@ async function doRefresh(){
         $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
     } else {
       // Live-Daten vorhanden, aber Abruf fehlgeschlagen -> sichtbar als veraltet kennzeichnen.
-      state.offline = true;
+      state.stale = true;
       $('#offlineBanner').style.display='block';
       $('#offlineGen').textContent = 'letzter Live-Stand: ' +
         new Date(state.lastRefresh || Date.now()).toLocaleString('de-DE');
       $('#liveDot').classList.add('off');
-      if(!state.timeline.active) $('#liveBadge').textContent='DEMO';
+      if(!state.timeline.active) $('#liveBadge').textContent='ALT';
     }
     const detail=(feedErrors.slice(-2).join(' · ')||'unbekannt');
     toast(`⚠️ <b>Live-Abruf fehlgeschlagen</b> (${detail}) – angezeigt wird der letzte verfuegbare Datenstand.<br><small>Tipp: Bei file://-Aufruf koennen Browser/Abblocker den Abruf blockieren - Seite ueber einen lokalen Server oeffnen (siehe README).</small>`,'err',12000);

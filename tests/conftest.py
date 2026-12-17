@@ -1,8 +1,8 @@
 """Conftest fuer die SeismoWatch-Playwright-Tests.
 
-WICHTIG: Die Fixture laedt die echten Funktionen aus index.html.
-Frueher wurden die Funktionen als KOPIE im Test eingecheckt - dadurch prueften
-die Tests eine zweite Implementierung und nicht den Produktivcode. Ein
+WICHTIG: Die Fixture laedt die echten Funktionen und Konstanten aus index.html.
+Frueher wurden Funktionen als Kopie im Test eingecheckt - dadurch prueften die
+Tests eine zweite Implementierung und nicht den Produktivcode. Ein
 Mutationstest auf index.html blieb dann gruen, obwohl der Fix fehlte.
 
 Die Fixture holt die benoetigten Funktionen per Klammerzaehlung aus dem
@@ -10,8 +10,9 @@ Anwendungscode-Block und injiziert sie einzeln als Datei-Skript.
 
 Hinweis: Die volle index.html (1,97 MB, eingebettetes MapLibre) wird NICHT
 geladen - set_content() damit laeuft in einen Timeout. Der App-Code wird
-stattdessen in ein minimales HTML-Geruest eingebettet, das die noetigen
-Container fuer die Render-Funktionen enthaelt.
+stattdessen in ein minimales HTML-Geruest eingebettet. Die relevanten
+Auszeichnungen fuer ARIA/Buttons werden dabei direkt aus index.html gelesen,
+damit auch Aenderungen an der echten Seite getestet werden.
 """
 import os
 import re
@@ -19,7 +20,7 @@ import re
 import pytest
 from playwright.sync_api import sync_playwright
 
-INDEX = "/home/silord/projects/seismowatch/index.html"
+INDEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "index.html")
 SCRIPTS_DIR = "/tmp/pytest_inject_scripts"
 
 # Funktionen, die die Tests brauchen (Abhaengigkeiten zuerst).
@@ -30,33 +31,67 @@ FUNKTIONEN = [
     "magClass",
     "energyTNT",
     "relTime",
+    "fmtAbs",
+    "fmtUtc",
+    "fmtEnergy",
+    "colorForDepth",
+    "haversine",
+    "pointInRing",
+    "segDistKm",
+    "plateAt",
+    "nearestBoundary",
+    "nearestVolcano",
+    "quakePopupHTML",
+    "renderList",
+    "renderSwarms",
+    "toast",
+    "updateChips",
     "mapFeedFeature",
 ]
 
-# Minimales Geruest: die Elemente, die der App-Code zur Laufzeit braucht.
-GERUEST = """<!DOCTYPE html>
-<html lang="de"><head><meta charset="UTF-8"></head>
-<body>
-<div id="toasts" role="status" aria-live="polite"></div>
-<div id="kpiMax"></div><div id="chipMax"></div>
-<table><tbody id="qbody"></tbody></table>
-<div id="swarmList"></div><div id="volcList"></div>
-<div id="quakeList"></div><div id="tip"></div>
-<input id="fmag" type="text"><input id="fwin" type="text">
-</body></html>
-"""
+# Top-Level-Konstanten, die die Funktionen zur Laufzeit brauchen.
+KONSTANTEN = [
+    "$",
+    "$$",
+    "NF",
+    "NF1",
+    "rtf",
+    "MAG_COLORS",
+    "VOLC_COLORS",
+    "VOLC_LABELS",
+]
 
 
-def _lade_app_code() -> str:
-    """Holt den Anwendungscode aus index.html (ohne MapLibre und Snapshot)."""
+def _lade_html() -> str:
     with open(INDEX, "r", encoding="utf-8") as f:
-        html = f.read()
+        return f.read()
+
+
+def _lade_app_code(html: str | None = None) -> str:
+    """Holt den Anwendungscode aus index.html (ohne MapLibre und Snapshot)."""
+    if html is None:
+        html = _lade_html()
 
     bloecke = re.findall(r"<script>(.*?)</script>", html, re.S)
     kandidaten = [b for b in bloecke if "escapeHtml" in b or "mapFeedFeature" in b]
     if not kandidaten:
         raise RuntimeError("Kein Anwendungscode-Block in index.html gefunden")
     return max(kandidaten, key=len)
+
+
+def _hole_konstante(code: str, name: str) -> str:
+    """Schneidet eine Top-Level-Deklaration 'const name = ...;' heraus."""
+    treffer = list(re.finditer(rf"^const\s+{re.escape(name)}\s*=", code, re.M))
+    if len(treffer) != 1:
+        raise RuntimeError(
+            f"Konstante {name} nicht eindeutig im Anwendungscode gefunden "
+            f"({len(treffer)} Treffer)"
+        )
+    start = treffer[0].start()
+    ende = code.find(";", treffer[0].end())
+    if ende < 0:
+        raise RuntimeError(f"Konstante {name} nicht sauber abgeschlossen")
+    return code[start:ende + 1]
 
 
 def _hole_funktion(code: str, name: str) -> str:
@@ -102,6 +137,38 @@ def _hole_funktion(code: str, name: str) -> str:
                 i += 1
             i += 1
             continue
+        if c == "`":
+            # Template-Literal: ${...} kann Code mit Klammern enthalten.
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == "`":
+                    i += 1
+                    break
+                if code[i] == "$" and i + 1 < n and code[i + 1] == "{":
+                    i += 2
+                    tiefe_expr = 1
+                    while i < n and tiefe_expr > 0:
+                        if code[i] in "'\"":
+                            q2 = code[i]
+                            i += 1
+                            while i < n:
+                                if code[i] == "\\":
+                                    i += 2
+                                    continue
+                                if code[i] == q2:
+                                    break
+                                i += 1
+                        elif code[i] == "{":
+                            tiefe_expr += 1
+                        elif code[i] == "}":
+                            tiefe_expr -= 1
+                        i += 1
+                    continue
+                i += 1
+            continue
         if c == "/" and i + 1 < n and code[i + 1] not in "/*":
             # Regex-Literal - Inhalt ueberspringen bis zum schliessenden /
             j = i + 1
@@ -134,55 +201,111 @@ def _hole_funktion(code: str, name: str) -> str:
     raise RuntimeError(f"Funktion {name}() nicht sauber geschlossen")
 
 
-@pytest.fixture(scope="function")
-def page():
-    """Browser-Seite mit den ECHTEN Funktionen aus index.html."""
-    app_code = _lade_app_code()
-    os.makedirs(SCRIPTS_DIR, exist_ok=True)
+def _baue_geruest(html: str) -> str:
+    """Minimales HTML-Geruest; ARIA/Buttons kommen direkt aus index.html."""
+    toasts = re.search(r'<div\b[^>]*\bid="toasts"[^>]*></div>', html, re.S)
+    btn2d = re.search(r'<button\b[^>]*\bid="btn2d"[^>]*>.*?</button>', html, re.S)
+    btn3d = re.search(r'<button\b[^>]*\bid="btn3d"[^>]*>.*?</button>', html, re.S)
+    if not toasts or not btn2d or not btn3d:
+        raise RuntimeError("Toasts/Buttons nicht in index.html gefunden")
+    return f"""<!DOCTYPE html>
+<html lang="de"><head><meta charset="UTF-8"></head>
+<body>
+{toasts.group(0)}
+{btn2d.group(0)}
+{btn3d.group(0)}
+<div id="kpiMax"></div><div id="chipMax"></div>
+<div id="chip24h"></div><div id="chipSwarm"></div>
+<table><tbody id="quakeTableBody"></tbody></table>
+<div id="quakeCount"></div><div id="loadState"></div><div id="listEmpty"></div>
+<div id="swarmList"></div><div id="swarmBadge"></div>
+<div id="swarmCount"></div><div id="swarmScope"></div>
+<div id="volcList"></div><div id="quakeList"></div>
+<div id="tip"></div><div id="plateTip"></div>
+<input id="fmag" type="text"><input id="fwin" type="text">
+</body></html>
+"""
 
-    teile = []
-    for name in FUNKTIONEN:
-        try:
-            teile.append(_hole_funktion(app_code, name))
-        except RuntimeError:
-            teile.append(None)
 
+@pytest.fixture(scope="session")
+def browser():
+    """Ein Chromium-Browser fuer alle Tests (schneller als pro Test)."""
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(
+        b = pw.chromium.launch(
             headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"]
         )
-        page = browser.new_page()
-        page.set_content(GERUEST)
-        page.wait_for_load_state("load")
+        yield b
+        b.close()
 
+
+def _neue_seite(browser, ohne_rtf: bool = False):
+    html = _lade_html()
+    app_code = _lade_app_code(html)
+    os.makedirs(SCRIPTS_DIR, exist_ok=True)
+
+    page = browser.new_page()
+    page.set_content(_baue_geruest(html))
+    page.wait_for_load_state("load")
+    if ohne_rtf:
+        # Vor dem Laden der App-Skripte Intl.RelativeTimeFormat entfernen.
         page.evaluate(
-            """() => {
-                window.state = window.state || {};
-                window.state.swarms = window.state.swarms || [];
-                window.state.filtered = window.state.filtered || [];
-                window.state.selectedQuakeId = window.state.selectedQuakeId || null;
-                window.state.refNow = window.state.refNow || Date.now();
-            }"""
+            "() => { window.Intl = window.Intl || {}; "
+            "try { window.Intl.RelativeTimeFormat = undefined; } catch(e) {} }"
         )
 
-        for name, quelltext in zip(FUNKTIONEN, teile):
-            if quelltext is None:
-                continue
-            pfad = os.path.join(SCRIPTS_DIR, f"{name}.js")
-            with open(pfad, "w", encoding="utf-8") as f:
-                f.write(quelltext + "\n")
-            try:
-                page.add_script_tag(path=pfad)
-            except Exception as exc:  # pragma: no cover
-                raise RuntimeError(
-                    f"{name}() konnte nicht injiziert werden: {exc}"
-                ) from exc
+    page.evaluate(
+        """() => {
+            window.EMBED = window.EMBED || {plates:{features:[]}, boundaries:{features:[]}, quakes:[], volcanoes:[]};
+            window.PLATE_NAMES = window.PLATE_NAMES || {};
+            window.state = window.state || {};
+            window.state.quakes = window.state.quakes || [];
+            window.state.filtered = window.state.filtered || [];
+            window.state.swarms = window.state.swarms || [];
+            window.state.volcanoes = window.state.volcanoes || [];
+            window.state.selectedQuakeId = window.state.selectedQuakeId || null;
+            window.state.refNow = window.state.refNow || Date.now();
+            window.state.filters = window.state.filters || {minMag:0,hours:24,dMin:0,dMax:9999,search:'',sort:'time-desc'};
+            window.state.swarmsSkippedDiam = window.state.swarmsSkippedDiam || 0;
+            window.updateSwarmMarkers = window.updateSwarmMarkers || function(){};
+        }"""
+    )
 
-        vorhanden = page.evaluate("typeof window.escapeHtml")
-        if vorhanden == "undefined":
+    skripte = []
+    for name in KONSTANTEN:
+        skripte.append((f"konst_{name}", _hole_konstante(app_code, name)))
+    for name in FUNKTIONEN:
+        skripte.append((name, _hole_funktion(app_code, name)))
+
+    for idx, (name, quelltext) in enumerate(skripte):
+        pfad = os.path.join(SCRIPTS_DIR, f"{idx:02d}_{name}.js")
+        with open(pfad, "w", encoding="utf-8") as f:
+            f.write(quelltext + "\n")
+        try:
+            page.add_script_tag(path=pfad)
+        except Exception as exc:  # pragma: no cover
             raise RuntimeError(
-                "escapeHtml nicht als Global verfuegbar - App-Code nicht injiziert"
-            )
+                f"{name}() konnte nicht injiziert werden: {exc}"
+            ) from exc
 
-        yield page
-        browser.close()
+    vorhanden = page.evaluate("typeof window.escapeHtml")
+    if vorhanden == "undefined":
+        raise RuntimeError(
+            "escapeHtml nicht als Global verfuegbar - App-Code nicht injiziert"
+        )
+    return page
+
+
+@pytest.fixture(scope="function")
+def page(browser):
+    """Browser-Seite mit den ECHTEN Funktionen aus index.html."""
+    p = _neue_seite(browser, ohne_rtf=False)
+    yield p
+    p.close()
+
+
+@pytest.fixture(scope="function")
+def page_ohne_rtf(browser):
+    """Browser-Seite ohne Intl.RelativeTimeFormat (Fallback-Test)."""
+    p = _neue_seite(browser, ohne_rtf=True)
+    yield p
+    p.close()

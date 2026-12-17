@@ -782,7 +782,10 @@ function fmtUtc(ts){
   return d.toISOString().slice(0,16).replace('T',' ') + ' UTC';
 }
 function relTime(ts){
-  const s = (ts - Date.now())/1000, a = Math.abs(s);
+  let t;
+  try { t = Number(ts); } catch(e) { return 'unbekannt'; }
+  if (ts == null || !Number.isFinite(t)) return 'unbekannt';
+  const s = (t - Date.now())/1000, a = Math.abs(s);
   if (a < 3600) {
     return rtf ? rtf.format(Math.round(s/60),   'minute') : 'vor ' + Math.round(Math.abs(s/60)) + ' Min.';
   }
@@ -1039,7 +1042,9 @@ window.addEventListener('unhandledrejection', ev=>{ console.warn('Unerwarteter P
 /* ---------------- Daten laden (Live + Fallback) ---------------- */
 function mapFeedFeature(f){
   const p = f.properties, c = f.geometry.coordinates;
-  return { id:f.id, time:p.time, lat:c[1], lon:c[0], place:p.place||'—', mag:(p.mag==null?0:+p.mag), magKnown:(p.mag!==null), depth:(c[2]==null?0:+c[2]), depthKnown:(c[2]!==null), tsu:+(p.tsunami||0), net:p.net||'', url:p.url||'', alert:p.alert||'', swarm:-1 };
+  const magKnown = p.mag!=null && p.mag!=='' && Number.isFinite(+p.mag);
+  const depthKnown = c[2]!=null && c[2]!=='' && Number.isFinite(+c[2]);
+  return { id:f.id, time:p.time, lat:c[1], lon:c[0], place:p.place||'—', mag:(magKnown?+p.mag:0), magKnown, depth:(depthKnown?+c[2]:0), depthKnown, tsu:+(p.tsunami||0), net:p.net||'', url:p.url||'', alert:p.alert||'', swarm:-1 };
 }
 /* Netzwerk-Layer: fetch mit Timeout; Fallback auf XMLHttpRequest (umgeht Umgebungen, die file://-Fetches blockieren) */
 const feedErrors = [];   // letzte Fehlerdetails für Diagnose
@@ -1139,13 +1144,13 @@ function sanitizeHtml(eingabe){
   const tmp=document.createElement('div');
   tmp.innerHTML=eingabe;
   function bereinigeKnoten(knoten){
-    if(!knoten) return;
+    if(!knoten || !knoten.parentNode) return;
     if(knoten.nodeType===1){
       const erlaubteTags=['b','strong','i','em','br','small','span'];
       const erlaubteAttribute={'class':true};
       if(!erlaubteTags.includes(knoten.tagName.toLowerCase())){
-        // Use parentNode.removeChild to handle nested children safely (R3)
-        if(knoten.parentNode) knoten.parentNode.removeChild(knoten);
+        // Verbotenes Tag samt Inhalt entfernen
+        knoten.parentNode.removeChild(knoten);
         return;
       }
       const attrs=knoten.attributes;
@@ -1154,17 +1159,17 @@ function sanitizeHtml(eingabe){
           knoten.removeAttribute(attrs[j].name);
         }
       }
-      // Recursively process all children (R2: not just firstChild)
-      for(let kk=knoten.childNodes.length-1;kk>=0;kk--){
-        bereinigeKnoten(knoten.childNodes[kk]);
+      // Kinder ueber eine Kopie durchlaufen (Fortschrittsgarantie)
+      const unterkinder=Array.from(knoten.childNodes);
+      for(const kind of unterkinder){
+        bereinigeKnoten(kind);
       }
     }
-    // Also process text nodes / other types by iterating all tmp children
-    if(knoten===tmp){ return; }
   }
-  // Process ALL top-level children, not only the first (R2)
-  while(tmp.firstChild){
-    bereinigeKnoten(tmp.firstChild);
+  // Alle Top-Level-Kinder ueber eine Kopie durchlaufen (keine Endlosschleife)
+  const kinder=Array.from(tmp.childNodes);
+  for(const kind of kinder){
+    bereinigeKnoten(kind);
   }
   return tmp.innerHTML;
 }
@@ -1402,7 +1407,7 @@ function renderSwarms(){
   box.innerHTML = state.swarms.map((s,i)=>{
     const dur=(s.t1-s.t0)/3600e3;
     return `<div class="swarmcard" data-i="${i}">
-      <div class="sc-h"><span class="pulse"></span><span class="sc-t" title="${escapeHtml(s.place)}">${escapeHtml(s.place)</span><span class="sc-m">M ${NF1.format(s.maxMag)}</span></div>
+      <div class="sc-h"><span class="pulse"></span><span class="sc-t" title="${escapeHtml(s.place)}">${escapeHtml(s.place)}</span><span class="sc-m">M ${NF1.format(s.maxMag)}</span></div>
       <div style="font-size:10px;font-weight:800;letter-spacing:.05em;color:${s.type==='sequenz'?'#93c5fd':'var(--accent2)'};margin-bottom:3px">${s.type==='sequenz'?'〰️ HAUPTBEBEN-AFTERSHOCK-FOLGE':'🐝 ERDBEBENSCHWARM'}</div>
       <div style="font-size:10.5px;color:var(--muted)">${new Date(s.t0).toLocaleDateString('de-DE',{day:'2-digit',month:'short'})} – ${new Date(s.t1).toLocaleDateString('de-DE',{day:'2-digit',month:'short'})} · ${dur<48?NF1.format(dur)+' h':NF1.format(dur/24)+' Tage'}</div>
       <div class="sc-grid">
@@ -1564,13 +1569,13 @@ function quakePopupHTML(q){
       ? `<span class="pbadge" style="background:rgba(96,165,250,.14);color:#93c5fd;border:1px solid rgba(96,165,250,.45)">〰️ AFTERSHOCK-FOLGE · Cluster ${q.swarm+1} (${s.count} Beben)</span>`
       : `<span class="pbadge swarm">🐝 ERDBEBENSCHWARM · Cluster ${q.swarm+1} (${s.count} Beben)</span>`; }
   if(q.tsu) badges+='<span class="pbadge tsu">🌊 TSUNAMI-MÖGLICHKEIT</span>';
-  if(q.alert) badges+=`<span class="pbadge alert-${q.alert}">ALERT ${q.alert.toUpperCase()}</span>`;
+  if(q.alert){ const safeAlert=escapeHtml(String(q.alert)); badges+=`<span class="pbadge alert-${safeAlert}">ALERT ${safeAlert.toUpperCase()}</span>`; }
   let ctx='';
-  if(plate) ctx+=`🌍 Tektonische Platte: <b>${plate.name}</b> <span style="color:var(--faint)">(${plate.code})</span><br>`;
+  if(plate) ctx+=`🌍 Tektonische Platte: <b>${escapeHtml(plate.name)}</b> <span style="color:var(--faint)">(${escapeHtml(plate.code)})</span><br>`;
   else ctx+=`🌍 Lage: <b>Binnenplatte</b> oder nicht zugeordnet<br>`;
   if(bnd && bnd.d<250){
     const type = bnd.sub ? 'Subduktionszone (Konverenz)' : 'Plattengrenze';
-    ctx+=`↗️ Nächste Grenze: <span class="hl">${type}</span> in ~${NF1.format(bnd.d)} km<br><span style="color:var(--faint);font-size:10.5px">${PLATE_NAMES[bnd.a]||bnd.a} ↔ ${PLATE_NAMES[bnd.b]||bnd.b}</span><br>`;
+    ctx+=`↗️ Nächste Grenze: <span class="hl">${type}</span> in ~${NF1.format(bnd.d)} km<br><span style="color:var(--faint);font-size:10.5px">${escapeHtml(PLATE_NAMES[bnd.a]||bnd.a)} ↔ ${escapeHtml(PLATE_NAMES[bnd.b]||bnd.b)}</span><br>`;
   } else ctx+=`↗️ Nächste Plattengrenze: >250 km (intraplatte)<br>`;
   if(volc){
     const last = volc.v.lastY>0? 'letzter Ausbruch '+escapeHtml(volc.v.lastY) : 'Ausbruchsdatum unbekannt';

@@ -342,6 +342,42 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
   .brand h1{font-size:13.5px}
   #legendCard{display:none}
 }
+@media (prefers-reduced-motion: reduce){
+  *,
+  *::before,
+  *::after{
+    animation-duration:0s;
+    transition-duration:0s;
+  }
+  .livedot::after{
+    animation:none;
+  }
+  .swarm-pulse-marker .ring,
+  .swarm-pulse-marker .ring.r2{
+    animation:none;
+  }
+  .swarmcard .sc-h .pulse::after{
+    animation:none;
+  }
+  .panel.active{
+    animation:none;
+  }
+  .toast{
+    animation:none;
+  }
+  .swarmcard,
+  .card,
+  .kpi,
+  .listbtn,
+  .btn{
+    transition-duration:0s;
+  }
+  .refreshring span,
+  .clockbox .t1,
+  .clockbox .t2{
+    animation:none;
+  }
+}
 </style>
 </head>
 <body>
@@ -362,9 +398,9 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
     <span class="livedot" id="liveDot"></span>
     <span id="liveBadge">LIVE</span>
   </div>
-  <div class="clockbox">
-    <span class="t1" id="clockLocal">--:--:--</span>
-    <span class="t2" id="clockUtc">UTC --:--:--</span>
+  <div class="clockbox" role="timer" aria-label="Uhrzeit">
+    <span class="t1" id="clockLocal" aria-hidden="true">--:--:--</span>
+    <span class="t2" id="clockUtc" aria-hidden="true">UTC --:--:--</span>
   </div>
   <div class="refreshring" id="refreshRing" title="Nächste Aktualisierung"><span id="refreshSec">90</span></div>
   <div class="seg" role="group" aria-label="Projektion">
@@ -1179,11 +1215,11 @@ function onClusterClick(mapObj, feature){
   const fallbackZoom = Math.min(15, (mapObj.getZoom ? mapObj.getZoom() : 1) + 2);
   if(src && typeof src.getClusterExpansionZoom === 'function'){
     src.getClusterExpansionZoom(feature.properties.cluster_id)
-      .then(z=>mapObj.easeTo({center, zoom:z, duration:600}))
-      .catch(()=>mapObj.easeTo({center, zoom:fallbackZoom, duration:600}));
+      .then(z=>mapObj.easeTo({center, zoom:z, duration:motionDuration(600)}))
+      .catch(()=>mapObj.easeTo({center, zoom:fallbackZoom, duration:motionDuration(600)}));
     return {center, clusterId:feature.properties.cluster_id};
   }
-  mapObj.easeTo({center, zoom:fallbackZoom, duration:600});
+  mapObj.easeTo({center, zoom:fallbackZoom, duration:motionDuration(600)});
   return {center, clusterId:feature.properties.cluster_id};
 }
 function pillarHeight(q){
@@ -1521,7 +1557,12 @@ function updateSwarmMarkers(){
   state.swarms.forEach((s,i)=>{
     const el=document.createElement('div'); el.className='swarm-pulse-marker';
     const pre = s.type==='sequenz' ? '〰️' : '🐝';
-    el.innerHTML='<span class="ring"></span><span class="ring r2"></span><span class="core"></span><span class="lbl">'+pre+' '+s.count+' Beben · M '+NF1.format(s.maxMag)+'</span>';
+    const ring=document.createElement('span'); ring.className='ring';
+    const ring2=document.createElement('span'); ring2.className='ring r2';
+    const core=document.createElement('span'); core.className='core';
+    const lbl=document.createElement('span'); lbl.className='lbl';
+    lbl.textContent=pre+' '+s.count+' Beben · M '+NF1.format(s.maxMag);
+    el.append(ring,ring2,core,lbl);
     const mk=new maplibregl.Marker({element:el}).setLngLat([s.lon,s.lat]).addTo(map);
     el.addEventListener('click',()=>{ focusSwarm(i); });
     swarmMarkers.push(mk);
@@ -1560,7 +1601,7 @@ function renderSwarms(){
 function focusSwarm(i){
   const s=state.swarms[i]; if(!s) return;
   const span=Math.max(4, s.rKm*2/111); // Grad
-  map.fitBounds([[s.lon-span,s.lat-span],[s.lon+span,s.lat+span]],{pitch: state.projection==='globe'?55:0, duration:1400});
+  map.fitBounds([[s.lon-span,s.lat-span],[s.lon+span,s.lat+span]],{pitch: state.projection==='globe'?55:0, duration:motionDuration(1400)});
   if(!state.layers.swarms){ state.layers.swarms=true; $('#lySwarms').checked=true; applyLayerSettings(); }
 }
 
@@ -1637,7 +1678,7 @@ function selectPlate(code, fly){
     map.setFeatureState({source:'plates', id:code},{sel:true});
     const f=((EMBED.plates&&EMBED.plates.features)||[]).find(x=>x.properties.code===code);
     if (f && fly){ const bb=bboxOfGeometry(f.geometry);
-      map.fitBounds(bb,{padding:60, pitch: state.projection==='globe'?50:0, duration:1300}); }
+      map.fitBounds(bb,{padding:60, pitch: state.projection==='globe'?50:0, duration:motionDuration(1300)}); }
   }
   $$('#plateList .listcard').forEach(el=>el.classList.toggle('active', el.dataset.plate===code));
 }
@@ -1744,7 +1785,7 @@ function openQuakePopup(q, fly){
   $$('#quakeTableBody tr').forEach(tr=>tr.classList.toggle('sel', tr.dataset.id===String(q.id)));
   if(!popup) popup=new maplibregl.Popup({maxWidth:'340px', closeButton:true, className:'sw-popup', offset:14});
   popup.setLngLat([q.lon,q.lat]).setHTML(quakePopupHTML(q)).addTo(map);
-  if(fly) map.flyTo({center:[q.lon,q.lat], zoom:Math.max(map.getZoom(),5.2), pitch: state.projection==='globe'?55:40, duration:1500});
+  if(fly) map.flyTo({center:[q.lon,q.lat], zoom:Math.max(map.getZoom(),5.2), pitch: state.projection==='globe'?55:40, duration:motionDuration(1500)});
 }
 
 /* ---------------- Tooltip ---------------- */
@@ -1819,7 +1860,7 @@ Object.keys(VOLC_COLORS).forEach(st=>{
 /* Fokus-Button in Popups */
 document.addEventListener('click', e=>{
   const b=e.target.closest('[data-focus]');
-  if(b){ const q=state.quakeIndex.get(Number(b.dataset.focus)); if(q) map.flyTo({center:[q.lon,q.lat], zoom:6.5, pitch: state.projection==='globe'?60:35, duration:1400}); }
+  if(b){ const q=state.quakeIndex.get(Number(b.dataset.focus)); if(q) map.flyTo({center:[q.lon,q.lat], zoom:6.5, pitch: state.projection==='globe'?60:35, duration:motionDuration(1400)}); }
 });
 
 /* ---------------- Zeitraffer / Timeline ---------------- */
@@ -1947,6 +1988,11 @@ function beep(){
   }catch(err){/* Audio nicht verfügbar */}
 }
 let minuteCounter=0;
+function prefersReducedMotion(){
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function motionDuration(ms){ return prefersReducedMotion() ? 0 : ms; }
+
 function tickClock(){
   const now=new Date();
   $('#clockLocal').textContent = now.toLocaleTimeString('de-DE');
@@ -2010,7 +2056,7 @@ function setProjection(p){
   $('#btn2d').setAttribute('aria-pressed', p==='mercator');
   $('#btn3d').setAttribute('aria-pressed', p==='globe');
   applyMapProjection(p);
-  const cam = {pitch: p==='globe'?60:0, bearing: p==='globe'?-8:0, duration:900};
+  const cam = {pitch: p==='globe'?60:0, bearing: p==='globe'?-8:0, duration:motionDuration(900)};
   if (center) cam.center = [center.lng, center.lat];
   if (zoom != null) cam.zoom = zoom;
   map.easeTo(cam);
@@ -2106,7 +2152,7 @@ function initUI(){
     const key=card.dataset.v;
     const v=state.volcanoes.find(x=>String(x.num)===key || x.name===key);
     if(!v) return;
-    map.flyTo({center:[v.lon,v.lat], zoom:6.5, pitch: state.projection==='globe'?60:30, duration:1500});
+    map.flyTo({center:[v.lon,v.lat], zoom:6.5, pitch: state.projection==='globe'?60:30, duration:motionDuration(1500)});
     if(!popup) popup=new maplibregl.Popup({maxWidth:'340px', closeButton:true, className:'sw-popup', offset:10});
     popup.setLngLat([v.lon,v.lat]).setHTML(volcanoPopupHTML(v)).addTo(map);
   });

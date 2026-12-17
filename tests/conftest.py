@@ -75,6 +75,10 @@ FUNKTIONEN = [
     "exportCsv",
     "setRefreshError",
     "doRefresh",
+    "circlePolygon",
+    "updateSwarmMarkers",
+    "prefersReducedMotion",
+    "motionDuration",
 ]
 
 # Top-Level-Konstanten, die die Funktionen zur Laufzeit brauchen.
@@ -261,8 +265,9 @@ def _baue_geruest(html: str) -> str:
     time_chips = re.search(
         r'<div\b[^>]*\bid="timeChips"[^>]*>.*?</div>', html, re.DOTALL
     )
-    if not toasts or not btn2d or not btn3d or not time_chips:
-        raise RuntimeError("Toasts/Buttons/Zeitfilter nicht in index.html gefunden")
+    clockbox = re.search(r'<div class="clockbox"[^>]*>.*?</div>', html, re.DOTALL)
+    if not toasts or not btn2d or not btn3d or not time_chips or not clockbox:
+        raise RuntimeError("Toasts/Buttons/Zeitfilter/Clockbox nicht in index.html gefunden")
     return f"""<!DOCTYPE html>
 <html lang="de"><head><meta charset="UTF-8"></head>
 <body>
@@ -270,6 +275,7 @@ def _baue_geruest(html: str) -> str:
 {btn2d.group(0)}
 {btn3d.group(0)}
 {time_chips.group(0)}
+{clockbox.group(0)}
 <div id="kpi24h"></div><div id="kpi24hSub"></div>
 <div id="kpiMax"></div><div id="kpiMaxSub"></div>
 <div id="kpiDeep"></div><div id="kpiDeepSub"></div><div id="kpiEnergy"></div>
@@ -320,6 +326,8 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
         """() => {
             window.EMBED = window.EMBED || {plates:{features:[]}, boundaries:{features:[]}, quakes:[], volcanoes:[]};
             window.PLATE_NAMES = window.PLATE_NAMES || {};
+            window.swarmMarkers = window.swarmMarkers || [];
+            window.swarmRetry = window.swarmRetry || false;
             window.state = window.state || {};
             window.state.quakes = window.state.quakes || [];
             window.state.quakeIndex = window.state.quakeIndex || new Map();
@@ -332,6 +340,7 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
             window.state.lastRefresh = window.state.lastRefresh || 0;
             window.state.filters = window.state.filters || {minMag:0,hours:24,dMin:0,dMax:9999,search:'',sort:'time-desc'};
             window.state.timeline = window.state.timeline || {active:false, playing:false};
+            window.state.layers = window.state.layers || {swarms:false};
             window.state.swarmsSkippedDiam = window.state.swarmsSkippedDiam || 0;
             window.updateSwarmMarkers = window.updateSwarmMarkers || function(){};
         }"""

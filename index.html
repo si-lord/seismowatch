@@ -63,6 +63,8 @@ header{
 .refreshring{width:30px;height:30px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;background:conic-gradient(var(--accent) calc(var(--p,100)*1%),#1c2a3c 0);position:relative}
 .refreshring::before{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--panel)}
 .refreshring span{position:relative;font-size:9.5px;font-family:var(--mono);color:var(--muted)}
+.refreshring.error{background:conic-gradient(var(--danger) calc(var(--p,100)*1%),#3a1c1c 0)}
+.refreshring.error span{color:var(--danger)}
 .seg{display:flex;background:var(--card);border:1px solid var(--border);border-radius:9px;overflow:hidden}
 .seg button{padding:7px 13px;font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.03em;transition:.15s}
 .seg button.active{background:linear-gradient(180deg,#0e7490,#155e75);color:#e0fbff;text-shadow:0 0 8px rgba(34,211,238,.5)}
@@ -411,9 +413,11 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
             <div class="label">Zeitraum</div>
             <div class="chips" id="timeChips">
               <button class="chip" data-hours="1">🕐 1 Std</button>
+              <button class="chip" data-hours="6">🕕 6 Std</button>
               <button class="chip active" data-hours="24">📅 24 Std</button>
               <button class="chip" data-hours="168">🗓️ 7 Tage</button>
               <button class="chip" data-hours="720">🌙 30 Tage*</button>
+              <button class="chip" data-hours="0">♾️ Alle</button>
             </div>
           </div>
           <div class="field">
@@ -645,6 +649,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
       <div class="switchrow"><span class="sl">🐝 Schwärme</span><label class="sw"><input type="checkbox" id="lySwarms" checked><span class="tr"></span></label></div>
       <div class="switchrow"><span class="sl">🔊 Alarm M≥6</span><label class="sw"><input type="checkbox" id="lyAlarm"><span class="tr"></span></label></div>
       <div class="switchrow" title="Nur im 3D-Modus sichtbar"><span class="sl">🕳️ Tiefensäulen<div class="desc">Höhe ∝ Tiefe (M≥4,5)</div></span><label class="sw"><input type="checkbox" id="lyPillars"><span class="tr"></span></label></div>
+<div id="pillarInfo" style="font-size:10.5px;color:var(--faint);margin:-2px 0 7px 2px"></div>
       <div class="switchrow"><span class="sl">🔥 Heatmap</span><label class="sw"><input type="checkbox" id="lyHeat"><span class="tr"></span></label></div>
     </div>
 
@@ -772,10 +777,10 @@ const NF1 = new Intl.NumberFormat('de-DE', {minimumFractionDigits:1, maximumFrac
 // Intl.RelativeTimeFormat kann in einigen Umgebungen fehlen (-> App-Crash)
 const rtf = (typeof Intl !== 'undefined' && Intl.RelativeTimeFormat) ? new Intl.RelativeTimeFormat('de', {numeric:'auto'}) : null;
 
-function fmtAbs(ts){ // absolute Zeitangabe (lokal)
+function fmtAbs(ts){ // absolute Zeitangabe (Europe/Vienna)
   const d = new Date(ts);
-  return d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'}) + ' ' +
-         d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}) + ' Uhr';
+  return d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Vienna'}) + ' ' +
+         d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Vienna'}) + ' Uhr';
 }
 function fmtUtc(ts){
   const d = new Date(ts);
@@ -785,6 +790,8 @@ function relTime(ts){
   let t;
   try { t = Number(ts); } catch(e) { return 'unbekannt'; }
   if (ts == null || !Number.isFinite(t)) return 'unbekannt';
+  // Uhrendrift: Zeitstempel in der Zukunft nicht als "in X Minuten" anzeigen.
+  if (t > Date.now()) return 'gerade eben';
   const s = (t - Date.now())/1000, a = Math.abs(s);
   if (a < 3600) {
     return rtf ? rtf.format(Math.round(s/60),   'minute') : 'vor ' + Math.round(Math.abs(s/60)) + ' Min.';
@@ -837,7 +844,11 @@ function fmtEnergy(tons){
 
 /* ---------------- Konstanten ---------------- */
 const REFRESH_MS = 90_000;                 // Live-Intervall (90 s)
+const FAIL_RETRY_MS = 15_000;             // kuerzerer Retry nach fehlgeschlagenem Abruf
 const TIMELINE_WINDOW_H = 36;             // Zeitraffer-Fensterbreite
+const PILLAR_CAP = 200;                   // max. Tiefensaeulen in der 3D-Ansicht
+const CLUSTER_RADIUS = 60;                // MapLibre-Clusterradius in Pixeln
+const CLUSTER_MAX_ZOOM = 8;               // ab dieser Zoomstufe keine Cluster mehr
 const LOCAL_FEED = 'data/feeds.json';   // server-seitiger Cache (Cron, alle 10 min) - funktioniert ohne Internet im Browser
 const FEED_URLS = {
   hour:  'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson',
@@ -857,6 +868,7 @@ const STYLE_URLS = {
 };
 /* Eingebaute Offline-Karte: funktioniert ohne Internet – Erdbeben, Platten, Vulkane & Kontinente werden trotzdem dargestellt */
 const OFFLINE_STYLE = { version:8, name:'SeismoWatch Offline', sources:{},
+  glyphs:'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf',
   layers:[{ id:'bg', type:'background', paint:{ 'background-color':'#071019' } }] };
 const DEPTH_EXPR = ['interpolate',['linear'],['get','depth'], 0,'#ff1744', 70,'#ff9100', 200,'#ffee58', 400,'#26c6da', 700,'#2979ff']; // Tiefen-Farbstopps in km: 0=rot, 70=orange, 200=gelb, 400=blau, 700=himmelblau
 const VOLC_COLORS = {aktiv:'#ff4d4f', historisch:'#fbbf24', holozan:'#60a5fa', pleistozan:'#64748b'}; // Farbe je Vulkanstatus: aktiv=rot, historisch=orange, holozan=blau, pleistozan=grau
@@ -956,7 +968,7 @@ function rebuildOverlays(){
     paint:{ 'fill-color':'#1b3145', 'fill-opacity':0.92 } });
   L0('land-line', { id:'land-line', type:'line', source:'land', layout:{visibility: state.offlineStyle?'visible':'none'},
     paint:{ 'line-color':'rgba(125,211,252,.4)', 'line-width':0.8 } });
-  if (!map.getSource('quakes')) map.addSource('quakes', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
+  if (!map.getSource('quakes')) map.addSource('quakes', quakeSourceOptions());
   if (!map.getSource('pillars')) map.addSource('pillars', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
   if (!map.getSource('swarmsrc')) map.addSource('swarmsrc', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
   if (!map.getSource('plates') && EMBED.plates) map.addSource('plates', {type:'geojson', data:EMBED.plates, promoteId:'code'});
@@ -981,20 +993,22 @@ function rebuildOverlays(){
   L('boundary-sub', { id:'boundary-sub', type:'line', source:'boundaries', filter:['==',['get','sub'],1],
     paint:{ 'line-color':'#ff7a45', 'line-width':['interpolate',['linear'],['zoom'],1,1.4,6,2.8], 'line-opacity':0.9 } });
 
-  L('quake-heat', { id:'quake-heat', type:'heatmap', source:'quakes', layout:{visibility:'none'},
+  L('quake-heat', { id:'quake-heat', type:'heatmap', source:'quakes', filter:['!',['has','point_count']], layout:{visibility:'none'},
     paint:{ 'heatmap-weight':['interpolate',['linear'],['get','mag'],2,0.08,4,0.35,6,0.75,8,1],
       'heatmap-intensity':['interpolate',['linear'],['zoom'],1,0.5,6,1.4],
       'heatmap-radius':['interpolate',['linear'],['zoom'],1,10,6,26],
       'heatmap-color':['interpolate',['linear'],['heatmap-density'],0,'rgba(0,0,0,0)',0.18,'#0ea5e9',0.42,'#fbbf24',0.68,'#f97316',1,'#ef4444'],
       'heatmap-opacity':0.75 } });
 
-  L('quake-circles', { id:'quake-circles', type:'circle', source:'quakes',
+  L('quake-circles', { id:'quake-circles', type:'circle', source:'quakes', filter:['!',['has','point_count']],
     // KORREKTUR: MapLibre erlaubt "zoom" NUR als Top-Level-Eingang von step/interpolate –
     // die verschachtelte Multiplikation (Magnitude × Zoom) war ungültig.
     // Radius skaliert jetzt nur mit der Magnitude (bewährter Standard für Beben-Karten).
     paint:{ 'circle-radius':['interpolate',['linear'],['get','mag'],1,1.8,2,2.6,3,3.8,4,5.2,5,7.5,6,10.5,7,15,8,21,9,28],
       'circle-color':DEPTH_EXPR, 'circle-opacity':0.88,
       'circle-stroke-color':'rgba(4,8,14,.55)', 'circle-stroke-width':['interpolate',['linear'],['zoom'],1,0.4,6,0.9] } });
+
+  for (const spec of quakeClusterLayerSpecs()) L(spec.id, spec);
 
   L('quake-pillars', { id:'quake-pillars', type:'fill-extrusion', source:'pillars', layout:{visibility:'none'},
     paint:{ 'fill-extrusion-height':['get','h'], 'fill-extrusion-base':0, 'fill-extrusion-color':DEPTH_EXPR,
@@ -1031,6 +1045,7 @@ function applyLayerSettings(){
   updateSwarmMarkers();
   if (map.getLayer('quake-heat')) map.setLayoutProperty('quake-heat','visibility', state.layers.heat ? 'visible':'none');
   if (map.getLayer('quake-circles')) map.setLayoutProperty('quake-circles','visibility', state.layers.heat ? 'none':'visible');
+  ['quake-clusters','quake-cluster-count'].forEach(id=>{ if(map.getLayer(id)) map.setLayoutProperty(id,'visibility', state.layers.heat ? 'none':'visible'); });
   const pillarsOn = state.layers.pillars && state.projection==='globe';
   if (map.getLayer('quake-pillars')) map.setLayoutProperty('quake-pillars','visibility', pillarsOn ? 'visible':'none');
 }
@@ -1111,10 +1126,9 @@ function mergeQuakes(newList){
 function loadEmbedded(){
   state.offline = true;
   mergeQuakes(embeddedQuakes());
-  // Demo-Snapshot ist aelter als "jetzt": Zeitfilter auf den Stand des Snapshots beziehen,
-  // sonst faellt der 24h-Standardfilter alles weg und die Seite zeigt "keine Daten".
-  const newest = state.quakes.reduce((m,q)=>Math.max(m,q.time||0), 0);
-  if (newest) state.refNow = newest + 1000;
+  // F5: Referenzzeit ist die ECHTE aktuelle Uhrzeit, nicht der Snapshot-Stand.
+  // Der Datenstand wird separat ueber EMBED.generated (#embedGen/#offlineGen) angezeigt.
+  state.refNow = Date.now();
   $('#offlineBanner').style.display='block';
   $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
   $('#liveDot').classList.add('off');
@@ -1125,7 +1139,47 @@ function loadEmbedded(){
 function quakeFC(list){
   return { type:'FeatureCollection', features: list.map(q=>({
     type:'Feature', id:q.id, geometry:{type:'Point', coordinates:[q.lon,q.lat]},
-    properties:{ id:q.id, mag:q.mag, depth:q.depth, place:q.place, time:q.time, tsu:q.tsu, alert:q.alert } })) };
+    properties:{ id:q.id, mag:q.mag, magKnown:q.magKnown, depth:q.depth, depthKnown:q.depthKnown, place:q.place, time:q.time, tsu:q.tsu, alert:q.alert } })) };
+}
+function quakeSourceOptions(){
+  // F2: MapLibre-Clustering auf der Kartenebene. Die Schwarm-Erkennung arbeitet
+  // unabhaengig davon auf state.quakes (Datenebene) und bleibt unberuehrt.
+  return { type:'geojson', data:{type:'FeatureCollection',features:[]},
+    cluster:true, clusterRadius:CLUSTER_RADIUS, clusterMaxZoom:CLUSTER_MAX_ZOOM };
+}
+function quakeClusterLayerSpecs(){
+  return [
+    { id:'quake-clusters', type:'circle', source:'quakes', filter:['has','point_count'],
+      paint:{
+        'circle-color':['step',['get','point_count'],'#38bdf8',10,'#facc15',50,'#fb923c',200,'#f87171'],
+        'circle-radius':['step',['get','point_count'],14,10,18,50,24,200,32],
+        'circle-opacity':0.86,
+        'circle-stroke-color':'rgba(4,8,14,.7)',
+        'circle-stroke-width':1.5 } },
+    { id:'quake-cluster-count', type:'symbol', source:'quakes', filter:['has','point_count'],
+      layout:{ 'text-field':['get','point_count_abbreviated'], 'text-size':12,
+        'text-font':['Open Sans Bold'], 'text-allow-overlap':true },
+      paint:{ 'text-color':'#08111c' } }
+  ];
+}
+function onClusterClick(mapObj, feature){
+  if(!feature || !feature.properties || !feature.properties.cluster) return null;
+  const center = feature.geometry.coordinates;
+  const src = mapObj.getSource ? mapObj.getSource('quakes') : null;
+  const fallbackZoom = Math.min(15, (mapObj.getZoom ? mapObj.getZoom() : 1) + 2);
+  if(src && typeof src.getClusterExpansionZoom === 'function'){
+    src.getClusterExpansionZoom(feature.properties.cluster_id)
+      .then(z=>mapObj.easeTo({center, zoom:z, duration:600}))
+      .catch(()=>mapObj.easeTo({center, zoom:fallbackZoom, duration:600}));
+    return {center, clusterId:feature.properties.cluster_id};
+  }
+  mapObj.easeTo({center, zoom:fallbackZoom, duration:600});
+  return {center, clusterId:feature.properties.cluster_id};
+}
+function pillarHeight(q){
+  // Entscheidung: Mindesthoehe 2000 m, damit auch flache Beben (z.B. 10 km Tiefe)
+  // als sichtbare Saeule erscheinen. Darueber gilt 1 km Tiefe = 1000 m Hoehe.
+  return Math.max(2000, (+q.depth || 0)*1000);
 }
 function pillarGeometry(q){
   // kleiner Kreis (Polygon) um das Hypozentrum; Radius skaliert mit Magnitude
@@ -1133,7 +1187,27 @@ function pillarGeometry(q){
   const dLat = rKm/110.574, dLng = rKm/(111.320*Math.cos(q.lat*Math.PI/180)||1);
   const pts=[]; for(let i=0;i<=16;i++){ const a=i/16*2*Math.PI; pts.push([q.lon+dLng*Math.cos(a), q.lat+dLat*Math.sin(a)]); }
   return { type:'Feature', geometry:{type:'Polygon', coordinates:[pts]},
-    properties:{ h: Math.max(2000, q.depth*1000) } }; // Höhe in Metern (Tiefe × 1)
+    properties:{ h: pillarHeight(q), mag:q.mag, id:q.id } }; // Hoehe in Metern (Tiefe × 1)
+}
+function buildPillarFeatures(list, cap=PILLAR_CAP){
+  const eligible = list.filter(q=>q.mag>=4.5)
+    .sort((a,b)=>b.mag-a.mag || b.depth-a.depth);
+  const shown = eligible.slice(0, cap);
+  return { features: shown.map(pillarGeometry), total: eligible.length,
+    shown: shown.length, hidden: Math.max(0, eligible.length-shown.length) };
+}
+function pillarInfoText(total, shown){
+  if(!total) return '';
+  return shown < total
+    ? `${shown} von ${total} Saeulen (+${total-shown} weitere)`
+    : `${shown} Saeulen`;
+}
+function updatePillars(){
+  const res = buildPillarFeatures(state.filtered);
+  if (map.getSource('pillars')) map.getSource('pillars').setData({type:'FeatureCollection', features:res.features});
+  const info = $('#pillarInfo');
+  if(info) info.textContent = pillarInfoText(res.total, res.shown);
+  return res;
 }
 function escapeHtml(text){
   if(text==null||text==='') return '';
@@ -1183,24 +1257,36 @@ function safeUrl(url){
   return '#';
 }
 
-function applyFilters(){
-  const f = state.filters;
-  let t0, t1;
-  if (state.timeline.active){ t1 = state.timeline.cursor; t0 = t1 - TIMELINE_WINDOW_H*3600e3; }
-  else { t1 = state.refNow + 60000; t0 = state.refNow - f.hours*3600e3; }
+function filterQuakes(list, f, refNow){
   const search = norm(f.search).trim();
-  state.filtered = state.quakes.filter(q =>
+  // hours <= 0 bedeutet "alle" (kein unteres Zeitlimit).
+  const t0 = (f.hours > 0) ? refNow - f.hours*3600e3 : -Infinity;
+  const t1 = refNow + 60000; // kleine Toleranz fuer Uhrendrift
+  return list.filter(q =>
     q.mag >= f.minMag && q.time >= t0 && q.time <= t1 &&
     q.depth >= f.dMin && q.depth < f.dMax &&
     (!search || norm(q.place).includes(search))
   );
+}
+function applyFilters(){
+  const f = state.filters;
+  if (state.timeline.active){
+    const tf = Object.assign({}, f, { hours: TIMELINE_WINDOW_H });
+    state.filtered = filterQuakes(state.quakes, tf, state.timeline.cursor)
+      .filter(q=>q.time <= state.timeline.cursor);
+  } else {
+    state.filtered = filterQuakes(state.quakes, f, state.refNow);
+  }
   if (map.getSource('quakes')) map.getSource('quakes').setData(quakeFC(state.filtered));
-  // Tiefensäulen nur für stärkere Beben (Performance) und im 3D-Modus
-  const pillars = state.filtered.filter(q=>q.mag>=4.5).sort((a,b)=>b.mag-a.mag).slice(0,400).map(pillarGeometry);
-  if (map.getSource('pillars')) map.getSource('pillars').setData({type:'FeatureCollection', features:pillars});
+  updatePillars(); // nur die im Filter sichtbaren Beben, gekapselt
   renderList(); renderKPIs(); drawHist(); updateChips();
 }
 const scheduleFilters = debounce(applyFilters, 120);
+function setTimeFilter(hours){
+  state.filters.hours = Number(hours)||0;
+  $$('#timeChips .chip').forEach(c=>c.classList.toggle('active', Number(c.dataset.hours)===state.filters.hours));
+  scheduleFilters();
+}
 
 /* ---------------- Liste rendern ---------------- */
 function renderList(){
@@ -1212,7 +1298,9 @@ function renderList(){
   const CAP = 600;
   const shown = list.slice(0, CAP);
   $('#quakeCount').textContent = NF.format(list.length);
-  $('#loadState').textContent = list.length>CAP ? `zeige ${CAP} von ${NF.format(list.length)}` : '';
+  $('#loadState').textContent = list.length>CAP
+    ? `zeige ${CAP} von ${NF.format(list.length)}`
+    : (!list.length && state.quakes.length ? 'keine Ereignisse im gewaehlten Zeitfenster' : '');
   const tbody = $('#quakeTableBody');
   const swarmIds = new Set(state.swarms.flatMap(s=>s.memberIds));
   let html='';
@@ -1239,11 +1327,14 @@ function renderKPIs(){
   const last7  = state.quakes.filter(q=>q.time>=d7);
   $('#kpi24h').textContent = NF.format(last24.length);
   let maxQ=null, deepQ=null;
-  for (const q of last7){ if(!maxQ||q.mag>maxQ.mag) maxQ=q; if(!deepQ||q.depth>deepQ.depth) deepQ=q; }
-  $('#kpiMax').textContent = maxQ ? (maxQ.magKnown ? 'M '+NF1.format(maxQ.mag) : 'unbekannt') : '–';
-  $('#kpiMaxSub').textContent = maxQ ? maxQ.place.slice(0,34) : 'keine Daten';
-  $('#kpiDeep').textContent = deepQ ? NF1.format(deepQ.depth)+' km' : '–';
-  $('#kpiDeepSub').textContent = deepQ ? deepQ.place.slice(0,34) : 'keine Daten';
+  for (const q of last7){
+    if(q.magKnown && (!maxQ||q.mag>maxQ.mag)) maxQ=q;
+    if(q.depthKnown && (!deepQ||q.depth>deepQ.depth)) deepQ=q;
+  }
+  $('#kpiMax').textContent = maxQ ? 'M '+NF1.format(maxQ.mag) : (last7.length ? 'unbekannt' : '–');
+  $('#kpiMaxSub').textContent = maxQ ? String(maxQ.place||'—').slice(0,34) : (last7.length ? 'keine bekannten Werte' : 'keine Daten');
+  $('#kpiDeep').textContent = deepQ ? NF1.format(deepQ.depth)+' km' : (last7.length ? 'unbekannt' : '–');
+  $('#kpiDeepSub').textContent = deepQ ? String(deepQ.place||'—').slice(0,34) : (last7.length ? 'keine bekannten Werte' : 'keine Daten');
   const E = last24.reduce((s,q)=>s+energyTNT(q.mag, q.magKnown), 0);
   $('#kpiEnergy').textContent = fmtEnergy(E);
   $('#kpi24hSub').textContent = state.offline ? 'Demo-Datenstand' : 'USGS-Live-Feed';
@@ -1251,8 +1342,10 @@ function renderKPIs(){
 function updateChips(){
   const now = state.refNow, d24 = now-86400e3;
   $('#chip24h').textContent = NF.format(state.quakes.filter(q=>q.time>=d24).length);
-  let mx=null; for(const q of state.quakes){ if(q.time>=now-7*86400e3 && (!mx||q.mag>mx.mag)) mx=q; }
-  $('#chipMax').textContent = mx ? (mx.magKnown ? 'M '+NF1.format(mx.mag) : 'unbekannt') : '–';
+  let mx=null;
+  const last7 = state.quakes.filter(q=>q.time>=now-7*86400e3);
+  for(const q of last7){ if(q.magKnown && (!mx||q.mag>mx.mag)) mx=q; }
+  $('#chipMax').textContent = mx ? 'M '+NF1.format(mx.mag) : (last7.length ? 'unbekannt' : '–');
   $('#chipSwarm').textContent = String(state.swarms.length);
 }
 
@@ -1284,13 +1377,32 @@ function drawHist(){
 }
 
 /* ---------------- CSV-Export ---------------- */
-function exportCsv(){
+function csvField(value){
+  let s = (value==null) ? '' : String(value);
+  const hatteNewline = /[\r\n]/.test(s);
+  // Formel-Injektion: Excel fuehrt Zellen mit = + - @ als Formel aus.
+  // Reine Zahlen (auch negative Koordinaten) bleiben unveraendert.
+  if (/^[=+\-@]/.test(s) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(s)) s = "'" + s;
+  // Newlines durch Leerzeichen ersetzen, damit Excel die Zeile nicht zerreisst.
+  s = s.replace(/[\r\n]+/g, ' ');
+  if (hatteNewline || /[";]/.test(s)) s = '"' + s.replace(/"/g,'""') + '"';
+  return s;
+}
+function buildCsv(list){
   const head = 'id;zeit_utc;magnitude;tiefe_km;breite;laenge;ort;netz;tsunami;alert;url';
-  const rows = state.filtered.slice().sort((a,b)=>b.time-a.time).map(q=>[
-    q.id, new Date(q.time).toISOString(), String(q.mag).replace('.',','), String(q.depth),
-    q.lat.toFixed(4), q.lon.toFixed(4), '"'+(q.place||'').replace(/"/g,'""')+'"', q.net, q.tsu?'ja':'nein', q.alert||'-', q.url
+  const rows = list.slice().sort((a,b)=>b.time-a.time).map(q=>[
+    csvField(q.id), csvField(new Date(q.time).toISOString()),
+    csvField(q.magKnown ? String(q.mag).replace('.',',') : 'unbekannt'),
+    csvField(q.depthKnown ? String(q.depth) : 'unbekannt'),
+    csvField((+q.lat).toFixed(4)), csvField((+q.lon).toFixed(4)),
+    csvField(q.place||''), csvField(q.net), csvField(q.tsu?'ja':'nein'),
+    csvField(q.alert||'-'), csvField(q.url)
   ].join(';'));
-  const blob = new Blob(['\ufeff'+head+'\n'+rows.join('\n')], {type:'text/csv;charset=utf-8'});
+  return head + '\n' + rows.join('\n');
+}
+function exportCsv(){
+  const csv = buildCsv(state.filtered);
+  const blob = new Blob(['\ufeff'+csv], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'erdbeben_export_'+new Date().toISOString().slice(0,16).replace(/[:T]/,'')+'.csv';
@@ -1613,6 +1725,11 @@ function openQuakePopup(q, fly){
 
 /* ---------------- Tooltip ---------------- */
 const tipEl=$('#plateTip');
+function quakeTooltipHtml(p){
+  const magText = p.magKnown ? 'M '+NF1.format(p.mag) : 'unbekannt';
+  const depthText = p.depthKnown ? NF1.format(p.depth)+' km tief' : 'unbekannt';
+  return `<b style="color:${MAG_COLORS[magClass(p.mag, p.magKnown)]}">${magText}</b> · ${depthText}<br><span style="color:var(--muted);font-size:11px">${escapeHtml(p.place)}</span>`;
+}
 function showTip(html,x,y){
   tipEl.innerHTML=html; tipEl.style.display='block';
   const w=tipEl.offsetWidth,h=tipEl.offsetHeight;
@@ -1624,6 +1741,13 @@ function showTip(html,x,y){
 function hideTip(){ tipEl.style.display='none'; }
 
 /* ---------------- Map-Interaktionen ---------------- */
+map.on('click','quake-clusters', e=>{ onClusterClick(map, e.features[0]); });
+map.on('mousemove','quake-clusters', e=>{
+  map.getCanvas().style.cursor='pointer';
+  const p=e.features[0].properties;
+  showTip(`<b>${NF.format(p.point_count)} Erdbeben</b><br><span style="color:var(--muted);font-size:11px">Klicken zum Zoomen</span>`, e.point.x, e.point.y);
+});
+map.on('mouseleave','quake-clusters', ()=>{ map.getCanvas().style.cursor=''; hideTip(); });
 map.on('click','quake-circles', e=>{
   const id=e.features[0].properties.id;
   const q=state.quakeIndex.get(id);
@@ -1632,7 +1756,7 @@ map.on('click','quake-circles', e=>{
 map.on('mousemove','quake-circles', e=>{
   map.getCanvas().style.cursor='pointer';
   const p=e.features[0].properties;
-  showTip(`<b style="color:${MAG_COLORS[magClass(p.mag, p.magKnown)]}">M ${NF1.format(p.mag)}</b> · ${NF1.format(p.depth)} km tief<br><span style="color:var(--muted);font-size:11px">${escapeHtml(p.place)}</span>`, e.point.x, e.point.y);
+  showTip(quakeTooltipHtml(p), e.point.x, e.point.y);
 });
 map.on('mouseleave','quake-circles', ()=>{ map.getCanvas().style.cursor=''; hideTip(); });
 
@@ -1717,23 +1841,54 @@ function setTimeline(active){
 
 /* ---------------- Live-Refresh & Uhr ---------------- */
 let nextRefreshAt = Date.now()+REFRESH_MS;
+function setRefreshError(on){
+  const ring = $('#refreshRing');
+  if(ring){
+    ring.classList.toggle('error', !!on);
+    ring.title = on ? 'Live-Abruf fehlgeschlagen - neuer Versuch in Kuerze' : 'Naechste Aktualisierung';
+  }
+  // F8: nach einem Fehler nicht wieder 90 s "alles gut" vortaeuschen.
+  if(on){
+    nextRefreshAt = Date.now()+FAIL_RETRY_MS;
+    const sec = $('#refreshSec');
+    if(sec) sec.textContent = String(Math.ceil(FAIL_RETRY_MS/1000));
+    if(ring) ring.style.setProperty('--p','100');
+  }
+}
 async function doRefresh(){
   nextRefreshAt = Date.now()+REFRESH_MS;
   let res=null;
   try{ res=await fetchFeeds(); }catch(e){ feedErrors.push('abruf: '+(e&&e.message||e)); res=null; }
   if(res && res.quakes.length){
     const {added, newOnes}=mergeQuakes(res.quakes);
+    state.refNow = Date.now();   // F5: auch nach Live-Abruf echte Uhrzeit
+    state.lastRefresh = Date.now();
+    setRefreshError(false);
     if(state.offline){
-      state.offline=false; state.refNow=Date.now(); $('#offlineBanner').style.display='none';
+      state.offline=false; $('#offlineBanner').style.display='none';
       $('#liveDot').classList.remove('off'); if(!state.timeline.active) $('#liveBadge').textContent='LIVE';
       toast('📡 Live-Verbindung wiederhergestellt','ok');
     }
     applyFilters(); scheduleSwarms(); alarmCheck(newOnes);
     if(added>0) toast(`📡 <b>+${NF.format(added)}</b> neue Erdbeben im Feed`,'',3600);
   } else {
+    setRefreshError(true);
     if(!state.quakes.length){ loadEmbedded(); applyFilters(); scheduleSwarms(); }
+    else if(state.offline){
+      $('#offlineBanner').style.display='block';
+      if(!$('#offlineGen').textContent || $('#offlineGen').textContent==='–')
+        $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
+    } else {
+      // Live-Daten vorhanden, aber Abruf fehlgeschlagen -> sichtbar als veraltet kennzeichnen.
+      state.offline = true;
+      $('#offlineBanner').style.display='block';
+      $('#offlineGen').textContent = 'letzter Live-Stand: ' +
+        new Date(state.lastRefresh || Date.now()).toLocaleString('de-DE');
+      $('#liveDot').classList.add('off');
+      if(!state.timeline.active) $('#liveBadge').textContent='DEMO';
+    }
     const detail=(feedErrors.slice(-2).join(' · ')||'unbekannt');
-    toast(`⚠️ <b>Live-Abruf fehlgeschlagen</b> (${detail}) – Demo-Daten werden angezeigt.<br><small>Tipp: Bei file://-Aufruf koennen Browser/Abblocker den Abruf blockieren - Seite ueber einen lokalen Server oeffnen (siehe README).</small>`,'err',12000);
+    toast(`⚠️ <b>Live-Abruf fehlgeschlagen</b> (${detail}) – angezeigt wird der letzte verfuegbare Datenstand.<br><small>Tipp: Bei file://-Aufruf koennen Browser/Abblocker den Abruf blockieren - Seite ueber einen lokalen Server oeffnen (siehe README).</small>`,'err',12000);
   }
 }
 function alarmCheck(newOnes){
@@ -1813,13 +1968,22 @@ window.addEventListener('online', ()=>{
 /* ---------------- UI-Verdrahtung ---------------- */
 function setProjection(p){
   state.projection=p;
+  // F4: Mittelpunkt und Zoom vor dem Projektionswechsel sichern und erhalten.
+  const center = (map.getCenter ? map.getCenter() : null);
+  const zoom = (map.getZoom ? map.getZoom() : null);
   $('#btn2d').classList.toggle('active', p==='mercator');
   $('#btn3d').classList.toggle('active', p==='globe');
   $('#btn2d').setAttribute('aria-pressed', p==='mercator');
   $('#btn3d').setAttribute('aria-pressed', p==='globe');
   applyMapProjection(p);
-  map.easeTo({pitch: p==='globe'?60:0, bearing: p==='globe'?-8:0, duration:900});
+  const cam = {pitch: p==='globe'?60:0, bearing: p==='globe'?-8:0, duration:900};
+  if (center) cam.center = [center.lng, center.lat];
+  if (zoom != null) cam.zoom = zoom;
+  map.easeTo(cam);
   applyLayerSettings();
+  // Tiefensaeulen fuer den neuen Projektionszustand neu aufbauen.
+  updatePillars();
+  toast(p==='globe' ? '🌍 <b>3D-Globus</b> aktiv' : '🗺️ <b>2D (Mercator)</b> aktiv', '', 2200);
 }
 /* Versionsrobuster Projektionswechsel:
    • MapLibre GL JS ≥ 5 (eingebettet: 5.24.1) rendert die ECHTE Kugelprojektion und
@@ -1870,10 +2034,7 @@ function initUI(){
   // Filter
   $('#qSearch').addEventListener('input', debounce(e=>{ state.filters.search=e.target.value; scheduleFilters(); },250));
   $('#qMinMag').addEventListener('input', e=>{ state.filters.minMag=+e.target.value; $('#qMinMagVal').textContent='M '+NF1.format(+e.target.value); scheduleFilters(); });
-  $$('#timeChips .chip').forEach(c=>c.addEventListener('click',()=>{
-    $$('#timeChips .chip').forEach(x=>x.classList.remove('active')); c.classList.add('active');
-    state.filters.hours=+c.dataset.hours; scheduleFilters();
-  }));
+  $$('#timeChips .chip').forEach(c=>c.addEventListener('click',()=>setTimeFilter(c.dataset.hours)));
   $$('#depthChips .chip').forEach(c=>c.addEventListener('click',()=>{
     $$('#depthChips .chip').forEach(x=>x.classList.remove('active')); c.classList.add('active');
     state.filters.dMin=+c.dataset.dmin; state.filters.dMax=+c.dataset.dmax; scheduleFilters();

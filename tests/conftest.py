@@ -21,7 +21,8 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 INDEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "index.html")
-SCRIPTS_DIR = "/tmp/pytest_inject_scripts"
+# Eigener Ordner je Prozess, damit parallele Testlaeufe sich nicht ueberschreiben.
+SCRIPTS_DIR = f"/tmp/pytest_inject_scripts_{os.getpid()}"
 
 # Funktionen, die die Tests brauchen (Abhaengigkeiten zuerst).
 FUNKTIONEN = [
@@ -43,10 +44,36 @@ FUNKTIONEN = [
     "nearestVolcano",
     "quakePopupHTML",
     "renderList",
+    "renderKPIs",
     "renderSwarms",
     "toast",
+    "quakeTooltipHtml",
     "updateChips",
     "mapFeedFeature",
+    "embeddedQuakes",
+    "mergeQuakes",
+    "loadEmbedded",
+    "quakeFC",
+    "filterQuakes",
+    "setTimeFilter",
+    "quakeSourceOptions",
+    "quakeClusterLayerSpecs",
+    "onClusterClick",
+    "pillarHeight",
+    "pillarGeometry",
+    "buildPillarFeatures",
+    "pillarInfoText",
+    "updatePillars",
+    "rebuildOverlays",
+    "applyMapProjection",
+    "applySky",
+    "applyLayerSettings",
+    "setProjection",
+    "csvField",
+    "buildCsv",
+    "exportCsv",
+    "setRefreshError",
+    "doRefresh",
 ]
 
 # Top-Level-Konstanten, die die Funktionen zur Laufzeit brauchen.
@@ -56,9 +83,17 @@ KONSTANTEN = [
     "NF",
     "NF1",
     "rtf",
+    "norm",
     "MAG_COLORS",
+    "DEPTH_EXPR",
     "VOLC_COLORS",
     "VOLC_LABELS",
+    "REFRESH_MS",
+    "FAIL_RETRY_MS",
+    "feedErrors",
+    "PILLAR_CAP",
+    "CLUSTER_RADIUS",
+    "CLUSTER_MAX_ZOOM",
 ]
 
 
@@ -72,7 +107,7 @@ def _lade_app_code(html: str | None = None) -> str:
     if html is None:
         html = _lade_html()
 
-    bloecke = re.findall(r"<script>(.*?)</script>", html, re.S)
+    bloecke = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
     kandidaten = [b for b in bloecke if "escapeHtml" in b or "mapFeedFeature" in b]
     if not kandidaten:
         raise RuntimeError("Kein Anwendungscode-Block in index.html gefunden")
@@ -81,7 +116,7 @@ def _lade_app_code(html: str | None = None) -> str:
 
 def _hole_konstante(code: str, name: str) -> str:
     """Schneidet eine Top-Level-Deklaration 'const name = ...;' heraus."""
-    treffer = list(re.finditer(rf"^const\s+{re.escape(name)}\s*=", code, re.M))
+    treffer = list(re.finditer(rf"^const\s+{re.escape(name)}\s*=", code, re.MULTILINE))
     if len(treffer) != 1:
         raise RuntimeError(
             f"Konstante {name} nicht eindeutig im Anwendungscode gefunden "
@@ -101,7 +136,7 @@ def _hole_funktion(code: str, name: str) -> str:
     wie '&#39;' - deren Klammern sind kein Code und duerfen die Zaehlung
     nicht verfaelschen.
     """
-    m = re.search(rf"function {re.escape(name)}\s*\(", code)
+    m = re.search(rf"(?:async\s+)?function {re.escape(name)}\s*\(", code)
     if not m:
         raise RuntimeError(f"Funktion {name}() nicht im Anwendungscode gefunden")
     start = m.start()
@@ -170,6 +205,12 @@ def _hole_funktion(code: str, name: str) -> str:
                 i += 1
             continue
         if c == "/" and i + 1 < n and code[i + 1] not in "/*":
+            # Division erkennen: nach Bezeichner/Zahl/')'/']'/'}' ist '/' kein Regex.
+            davor = code[:i].rstrip()
+            vorzeichen = davor[-1] if davor else ""
+            if vorzeichen and (vorzeichen.isalnum() or vorzeichen in "_$)]}"):
+                i += 1
+                continue
             # Regex-Literal - Inhalt ueberspringen bis zum schliessenden /
             j = i + 1
             in_klasse = False
@@ -181,9 +222,7 @@ def _hole_funktion(code: str, name: str) -> str:
                     in_klasse = True
                 elif code[j] == "]":
                     in_klasse = False
-                elif code[j] == "/" and not in_klasse:
-                    break
-                elif code[j] == "\n":
+                elif (code[j] == "/" and not in_klasse) or code[j] == "\n":
                     break
                 j += 1
             i = j + 1
@@ -203,19 +242,30 @@ def _hole_funktion(code: str, name: str) -> str:
 
 def _baue_geruest(html: str) -> str:
     """Minimales HTML-Geruest; ARIA/Buttons kommen direkt aus index.html."""
-    toasts = re.search(r'<div\b[^>]*\bid="toasts"[^>]*></div>', html, re.S)
-    btn2d = re.search(r'<button\b[^>]*\bid="btn2d"[^>]*>.*?</button>', html, re.S)
-    btn3d = re.search(r'<button\b[^>]*\bid="btn3d"[^>]*>.*?</button>', html, re.S)
-    if not toasts or not btn2d or not btn3d:
-        raise RuntimeError("Toasts/Buttons nicht in index.html gefunden")
+    toasts = re.search(r'<div\b[^>]*\bid="toasts"[^>]*></div>', html, re.DOTALL)
+    btn2d = re.search(r'<button\b[^>]*\bid="btn2d"[^>]*>.*?</button>', html, re.DOTALL)
+    btn3d = re.search(r'<button\b[^>]*\bid="btn3d"[^>]*>.*?</button>', html, re.DOTALL)
+    time_chips = re.search(
+        r'<div\b[^>]*\bid="timeChips"[^>]*>.*?</div>', html, re.DOTALL
+    )
+    if not toasts or not btn2d or not btn3d or not time_chips:
+        raise RuntimeError("Toasts/Buttons/Zeitfilter nicht in index.html gefunden")
     return f"""<!DOCTYPE html>
 <html lang="de"><head><meta charset="UTF-8"></head>
 <body>
 {toasts.group(0)}
 {btn2d.group(0)}
 {btn3d.group(0)}
-<div id="kpiMax"></div><div id="chipMax"></div>
+{time_chips.group(0)}
+<div id="kpi24h"></div><div id="kpi24hSub"></div>
+<div id="kpiMax"></div><div id="kpiMaxSub"></div>
+<div id="kpiDeep"></div><div id="kpiDeepSub"></div><div id="kpiEnergy"></div>
+<div id="chipMax"></div>
 <div id="chip24h"></div><div id="chipSwarm"></div>
+<div id="offlineBanner" style="display:none"></div><span id="offlineGen"></span>
+<span id="embedGen"></span><span id="liveDot"></span><span id="liveBadge"></span>
+<div id="refreshRing"><span id="refreshSec">90</span></div>
+<div id="pillarInfo"></div>
 <table><tbody id="quakeTableBody"></tbody></table>
 <div id="quakeCount"></div><div id="loadState"></div><div id="listEmpty"></div>
 <div id="swarmList"></div><div id="swarmBadge"></div>
@@ -238,12 +288,12 @@ def browser():
         b.close()
 
 
-def _neue_seite(browser, ohne_rtf: bool = False):
+def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None):
     html = _lade_html()
     app_code = _lade_app_code(html)
     os.makedirs(SCRIPTS_DIR, exist_ok=True)
 
-    page = browser.new_page()
+    page = browser.new_page(timezone_id=timezone_id) if timezone_id else browser.new_page()
     page.set_content(_baue_geruest(html))
     page.wait_for_load_state("load")
     if ohne_rtf:
@@ -259,12 +309,15 @@ def _neue_seite(browser, ohne_rtf: bool = False):
             window.PLATE_NAMES = window.PLATE_NAMES || {};
             window.state = window.state || {};
             window.state.quakes = window.state.quakes || [];
+            window.state.quakeIndex = window.state.quakeIndex || new Map();
             window.state.filtered = window.state.filtered || [];
             window.state.swarms = window.state.swarms || [];
             window.state.volcanoes = window.state.volcanoes || [];
             window.state.selectedQuakeId = window.state.selectedQuakeId || null;
             window.state.refNow = window.state.refNow || Date.now();
+            window.state.lastRefresh = window.state.lastRefresh || 0;
             window.state.filters = window.state.filters || {minMag:0,hours:24,dMin:0,dMax:9999,search:'',sort:'time-desc'};
+            window.state.timeline = window.state.timeline || {active:false, playing:false};
             window.state.swarmsSkippedDiam = window.state.swarmsSkippedDiam || 0;
             window.updateSwarmMarkers = window.updateSwarmMarkers || function(){};
         }"""
@@ -307,5 +360,13 @@ def page(browser):
 def page_ohne_rtf(browser):
     """Browser-Seite ohne Intl.RelativeTimeFormat (Fallback-Test)."""
     p = _neue_seite(browser, ohne_rtf=True)
+    yield p
+    p.close()
+
+
+@pytest.fixture(scope="function")
+def page_utc(browser):
+    """Browser-Seite mit fester Zeitzone UTC (fuer Europe/Vienna-Tests)."""
+    p = _neue_seite(browser, ohne_rtf=False, timezone_id="UTC")
     yield p
     p.close()

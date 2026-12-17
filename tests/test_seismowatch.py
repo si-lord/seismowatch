@@ -33,6 +33,52 @@ class TestEscapeHtmlBehavior:
         assert "&quot;" in result, f"Expected &quot; in result, got {result!r}"
         assert '"' not in result, f"Raw double quote remained in result: {result!r}"
 
+    def test_escape_html_all_five_special_chars(self, page):
+        """escapeHtml escaped alle fuenf Sonderzeichen einzeln in ihre Entities."""
+        zuordnung = [
+            ("&", "&amp;"),
+            ("<", "&lt;"),
+            (">", "&gt;"),
+            ('"', "&quot;"),
+            ("'", "&#39;"),
+        ]
+        for zeichen, entity in zuordnung:
+            ergebnis = page.evaluate("(z) => escapeHtml(z)", zeichen)
+            assert entity in ergebnis, (
+                f"Zeichen {zeichen!r} wurde nicht als {entity} escaped: {ergebnis!r}"
+            )
+        gesamt = page.evaluate("(wert) => escapeHtml(wert)", '&<>"\'')
+        assert gesamt == "&amp;&lt;&gt;&quot;&#39;", (
+            f"Erwartete alle fuenf Entities in Reihenfolge, got: {gesamt!r}"
+        )
+
+    def test_escape_html_no_attribute_breakout_in_div(self, page):
+        """escapeHtml in einem Attributwert erzeugt kein onerror-Attribut im div."""
+        payload = 'x" onerror="alert(1)'
+        ergebnis = page.evaluate(
+            """(payload) => {
+                const wrapper = document.createElement('div');
+                wrapper.innerHTML = '<div data-wert="' + escapeHtml(payload) + '"></div>';
+                const kind = wrapper.firstElementChild;
+                return {
+                    html: wrapper.innerHTML,
+                    onerrorAttr: kind ? kind.hasAttribute('onerror') : null,
+                    onerrorElemente: wrapper.querySelectorAll('[onerror]').length,
+                    wert: kind ? kind.getAttribute('data-wert') : null
+                };
+            }""",
+            payload,
+        )
+        assert ergebnis["onerrorAttr"] is False, (
+            f"onerror-Attribut wurde erzeugt: {ergebnis['html']!r}"
+        )
+        assert ergebnis["onerrorElemente"] == 0, (
+            f"onerror-Element gefunden: {ergebnis['html']!r}"
+        )
+        assert ergebnis["wert"] == payload, (
+            f"Attributwert veraendert: {ergebnis['wert']!r}"
+        )
+
 
 class TestSanitizeHtmlBehavior:
     """Test sanitizeHtml() actual behavior via the real app."""

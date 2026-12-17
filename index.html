@@ -114,8 +114,8 @@ input[type=text].tin::placeholder{color:var(--faint)}
   padding:5px 10px;border-radius:99px;font-size:11.5px;font-weight:600;background:#0b121c;border:1px solid var(--border);color:var(--muted);transition:.15s;white-space:nowrap;
 }
 .chip:hover{color:var(--text);border-color:var(--border2)}
-.chip.active{background:rgba(34,211,238,.12);border-color:var(--accent);color:var(--accent)}
-.chip.active.violet{background:rgba(167,139,250,.14);border-color:var(--accent2);color:var(--accent2)}
+.chip.active,.chip.on{background:rgba(34,211,238,.12);border-color:var(--accent);color:var(--accent)}
+.chip.active.violet,.chip.on.violet{background:rgba(167,139,250,.14);border-color:var(--accent2);color:var(--accent2)}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:4px;background:#1c2a3c;outline:none}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:15px;height:15px;border-radius:50%;background:var(--accent);border:2px solid #06222b;box-shadow:0 0 8px rgba(34,211,238,.55);cursor:pointer}
 input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--accent);border:2px solid #06222b;cursor:pointer}
@@ -423,7 +423,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
           <div class="field">
             <div class="label">Tiefenschnitt (Hypozentrum)</div>
             <div class="chips" id="depthChips">
-              <button class="chip active" data-dmin="0" data-dmax="9999">Alle</button>
+              <button class="chip on" data-dmin="0" data-dmax="9999">Alle</button>
               <button class="chip" data-dmin="0" data-dmax="70">Flach 0–70 km</button>
               <button class="chip" data-dmin="70" data-dmax="300">Mittel 70–300</button>
               <button class="chip" data-dmin="300" data-dmax="9999">Tief &gt;300 km</button>
@@ -512,7 +512,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
             <input type="text" class="tin" id="vSearch" placeholder="Vulkan oder Land suchen, z. B. „Ätna“, „Japan“ …">
           </div>
           <div class="chips" id="vStatusChips">
-            <button class="chip active" data-st="all">Alle</button>
+            <button class="chip on" data-st="all">Alle</button>
             <button class="chip" data-st="aktiv">🔴 Aktiv</button>
             <button class="chip" data-st="historisch">🟡 Historisch</button>
             <button class="chip" data-st="holozan">🔵 Ruhend</button>
@@ -885,7 +885,8 @@ const state = {
   selectedPlate: null,
   offline: false,
   stale: false,               // Live-Daten vorhanden, aber letzter Abruf fehlgeschlagen
-  refNow: Date.now(),            // Bezugszeit fuer Filter/KPIs (im Demo-Modus = Stand des Snapshots)
+  refNow: Date.now(),            // Bezugszeit fuer Filter/KPIs (echte aktuelle Uhrzeit)
+  snapshotRef: null,             // Stand des Demo-Snapshots fuer den Offline-Filter
   lastRefresh: 0,
   filters: { minMag:0, hours:24, dMin:0, dMax:9999, search:'', sort:'time-desc' },
   swarmParams: { radiusKm:30, windowH:48, minPts:6, maxDiamKm:150 },
@@ -1132,7 +1133,12 @@ function loadEmbedded(){
   // Demo-Snapshot ist aelter als "jetzt": Zeitfilter auf den Stand des
   // Snapshots beziehen, sonst faellt der 24h-Standardfilter alles weg.
   const newest = state.quakes.reduce((m,q)=>Math.max(m,q.time||0), 0);
-  if (newest) state.refNow = newest + 1000;
+  if (newest) {
+    state.snapshotRef = newest + 1000;
+    state.refNow = state.snapshotRef;
+  } else {
+    state.snapshotRef = null;
+  }
   $('#offlineBanner').style.display='block';
   $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
   $('#liveDot').classList.add('off');
@@ -1213,7 +1219,8 @@ function pillarInfoText(total, shown){
 }
 function updatePillars(){
   const res = buildPillarFeatures(state.filtered);
-  const src = map.getSource('pillars');
+  const src = (typeof map !== 'undefined' && map && typeof map.getSource === 'function')
+    ? map.getSource('pillars') : null;
   if (src && typeof src.setData === 'function') src.setData({type:'FeatureCollection', features:res.features});
   const info = $('#pillarInfo');
   if(info) info.textContent = pillarInfoText(res.total, res.shown);
@@ -1285,17 +1292,20 @@ function applyFilters(){
     state.filtered = filterQuakes(state.quakes, tf, state.timeline.cursor)
       .filter(q=>q.time <= state.timeline.cursor);
   } else {
-    state.filtered = filterQuakes(state.quakes, f, state.refNow);
+    const basis = (state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow;
+    state.filtered = filterQuakes(state.quakes, f, basis);
   }
-  if (map.getSource('quakes')) map.getSource('quakes').setData(quakeFC(state.filtered));
+  if (typeof map !== 'undefined' && map && typeof map.getSource === 'function' && map.getSource('quakes')) {
+    map.getSource('quakes').setData(quakeFC(state.filtered));
+  }
   updatePillars(); // nur die im Filter sichtbaren Beben, gekapselt
-  renderList(); renderKPIs(); drawHist(); updateChips();
+  renderList(); renderKPIs(); if (typeof drawHist === 'function') drawHist(); updateChips();
 }
 const scheduleFilters = debounce(applyFilters, 120);
 function setTimeFilter(hours){
   state.filters.hours = Number(hours)||0;
   $$('#timeChips .chip').forEach(c=>c.classList.toggle('active', Number(c.dataset.hours)===state.filters.hours));
-  scheduleFilters();
+  applyFilters(); // Chip-Klick wirkt sofort
 }
 
 /* ---------------- Liste rendern ---------------- */
@@ -1332,7 +1342,8 @@ function renderList(){
 
 /* ---------------- Kennzahlen ---------------- */
 function renderKPIs(){
-  const now = state.refNow, d24 = now-86400e3, d7 = now-7*86400e3;
+  const now = (state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow;
+  const d24 = now-86400e3, d7 = now-7*86400e3;
   const last24 = state.quakes.filter(q=>q.time>=d24);
   const last7  = state.quakes.filter(q=>q.time>=d7);
   $('#kpi24h').textContent = NF.format(last24.length);
@@ -1351,7 +1362,9 @@ function renderKPIs(){
     : (state.stale ? 'letzter Live-Stand (veraltet)' : 'USGS-Live-Feed');
 }
 function updateChips(){
-  const now = state.refNow, d24 = now-86400e3;
+  const now = (state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow;
+  const d24 = now-86400e3;
+  $$('#timeChips .chip').forEach(c=>c.classList.toggle('active', Number(c.dataset.hours)===state.filters.hours));
   $('#chip24h').textContent = NF.format(state.quakes.filter(q=>q.time>=d24).length);
   let mx=null;
   const last7 = state.quakes.filter(q=>q.time>=now-7*86400e3);
@@ -1873,6 +1886,7 @@ async function doRefresh(){
   if(res && res.quakes.length){
     const {added, newOnes}=mergeQuakes(res.quakes);
     state.refNow = Date.now();   // F5: auch nach Live-Abruf echte Uhrzeit
+    state.snapshotRef = null;
     state.lastRefresh = Date.now();
     setRefreshError(false);
     const warOffline = state.offline;
@@ -1887,8 +1901,13 @@ async function doRefresh(){
     applyFilters(); scheduleSwarms(); alarmCheck(newOnes);
     if(added>0) toast(`📡 <b>+${NF.format(added)}</b> neue Erdbeben im Feed`,'',3600);
   } else {
+    state.refNow = Date.now();   // Referenzzeit bleibt auch bei Fallback die echte Uhrzeit
     setRefreshError(true);
-    if(!state.quakes.length){ loadEmbedded(); applyFilters(); scheduleSwarms(); }
+    if(!state.quakes.length){
+      loadEmbedded();
+      state.refNow = Date.now(); // Snapshot-Referenz liegt separat in snapshotRef
+      applyFilters(); scheduleSwarms();
+    }
     else if(state.offline){
       $('#offlineBanner').style.display='block';
       if(!$('#offlineGen').textContent || $('#offlineGen').textContent==='–')
@@ -2049,9 +2068,12 @@ function initUI(){
   // Filter
   $('#qSearch').addEventListener('input', debounce(e=>{ state.filters.search=e.target.value; scheduleFilters(); },250));
   $('#qMinMag').addEventListener('input', e=>{ state.filters.minMag=+e.target.value; $('#qMinMagVal').textContent='M '+NF1.format(+e.target.value); scheduleFilters(); });
-  $$('#timeChips .chip').forEach(c=>c.addEventListener('click',()=>setTimeFilter(c.dataset.hours)));
+  $$('#timeChips .chip').forEach(c=>{
+    c.classList.toggle('active', Number(c.dataset.hours)===state.filters.hours);
+    c.addEventListener('click',()=>setTimeFilter(c.dataset.hours));
+  });
   $$('#depthChips .chip').forEach(c=>c.addEventListener('click',()=>{
-    $$('#depthChips .chip').forEach(x=>x.classList.remove('active')); c.classList.add('active');
+    $$('#depthChips .chip').forEach(x=>x.classList.remove('on')); c.classList.add('on');
     state.filters.dMin=+c.dataset.dmin; state.filters.dMax=+c.dataset.dmax; scheduleFilters();
   }));
   $('#sortSel').addEventListener('change', e=>{ state.filters.sort=e.target.value; renderList(); });
@@ -2076,7 +2098,7 @@ function initUI(){
   $('#volcanoesEnabled').addEventListener('change',e=>{ state.layers.volcanoes=e.target.checked; $('#lyVolcanoes').checked=e.target.checked; applyLayerSettings(); });
   $('#vSearch').addEventListener('input', debounce(e=>{ state.volcanoFilter.search=e.target.value; renderVolcanoList(); },250));
   $$('#vStatusChips .chip').forEach(c=>c.addEventListener('click',()=>{
-    $$('#vStatusChips .chip').forEach(x=>x.classList.remove('active')); c.classList.add('active');
+    $$('#vStatusChips .chip').forEach(x=>x.classList.remove('on')); c.classList.add('on');
     state.volcanoFilter.status=c.dataset.st; renderVolcanoList();
   }));
   $('#volcanoList').addEventListener('click',e=>{
@@ -2177,6 +2199,7 @@ function bootData(){
 
 <script>
   // Make app functions available as window globals for testing
+  window.state = state;
   window.escapeHtml = escapeHtml;
   window.sanitizeHtml = sanitizeHtml;
   window.safeUrl = safeUrl;

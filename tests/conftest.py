@@ -36,6 +36,7 @@ FUNKTIONEN = [
     "fmtUtc",
     "fmtEnergy",
     "colorForDepth",
+    "flagEmoji",
     "haversine",
     "pointInRing",
     "segDistKm",
@@ -45,6 +46,9 @@ FUNKTIONEN = [
     "quakePopupHTML",
     "renderList",
     "renderKPIs",
+    "renderVolcanoList",
+    "volcanoPopupHTML",
+    "renderPlateList",
     "renderSwarms",
     "toast",
     "quakeTooltipHtml",
@@ -79,6 +83,18 @@ FUNKTIONEN = [
     "updateSwarmMarkers",
     "prefersReducedMotion",
     "motionDuration",
+    "bboxOfGeometry",
+    "tlLabels",
+    "tlSetRange",
+    "setTimeline",
+]
+
+# Event-Listener, die direkt aus index.html injiziert werden (keine Nachbauten).
+LISTENER = [
+    "$('#quakeTableBody').addEventListener('click', e=>{",
+    "document.addEventListener('click', e=>{",
+    "document.addEventListener('keydown',e=>{",
+    "window.addEventListener('online', ()=>{",
 ]
 
 # Top-Level-Konstanten, die die Funktionen zur Laufzeit brauchen.
@@ -99,6 +115,7 @@ KONSTANTEN = [
     "MAX_SAEULEN",
     "CLUSTER_RADIUS",
     "CLUSTER_MAX_ZOOM",
+    "TIMELINE_WINDOW_H",
 ]
 
 
@@ -146,18 +163,8 @@ def _hole_default_filters(code: str) -> str:
     return treffer[0]
 
 
-def _hole_funktion(code: str, name: str) -> str:
-    """Schneidet eine Funktionsdefinition per Klammerzaehlung heraus.
-
-    Beruecksichtigt Strings, Kommentare, Regex-Literale UND HTML-Entities
-    wie '&#39;' - deren Klammern sind kein Code und duerfen die Zaehlung
-    nicht verfaelschen.
-    """
-    m = re.search(rf"(?:async\s+)?function {re.escape(name)}\s*\(", code)
-    if not m:
-        raise RuntimeError(f"Funktion {name}() nicht im Anwendungscode gefunden")
-    start = m.start()
-    klammer = code.index("{", m.end() - 1)
+def _schneide_klammerblock(code: str, start: int, klammer: int) -> str:
+    """Schneidet ab start bis zur passenden schliessenden Klammer."""
     tiefe = 0
     i = klammer
     n = len(code)
@@ -254,7 +261,43 @@ def _hole_funktion(code: str, name: str) -> str:
             if tiefe == 0:
                 return code[start:i + 1]
         i += 1
-    raise RuntimeError(f"Funktion {name}() nicht sauber geschlossen")
+    raise RuntimeError("Klammerblock nicht sauber geschlossen")
+
+
+def _hole_funktion(code: str, name: str) -> str:
+    """Schneidet eine Funktionsdefinition per Klammerzaehlung heraus.
+
+    Beruecksichtigt Strings, Kommentare, Regex-Literale UND HTML-Entities
+    wie '&#39;' - deren Klammern sind kein Code und duerfen die Zaehlung
+    nicht verfaelschen.
+    """
+    m = re.search(rf"(?:async\s+)?function {re.escape(name)}\s*\(", code)
+    if not m:
+        raise RuntimeError(f"Funktion {name}() nicht im Anwendungscode gefunden")
+    start = m.start()
+    klammer = code.index("{", m.end() - 1)
+    try:
+        return _schneide_klammerblock(code, start, klammer)
+    except RuntimeError as exc:
+        raise RuntimeError(f"Funktion {name}() nicht sauber geschlossen") from exc
+
+
+def _hole_listener(code: str, marker: str) -> str:
+    """Schneidet eine addEventListener-Anweisung per Klammerzaehlung heraus."""
+    treffer = list(re.finditer(re.escape(marker), code))
+    if len(treffer) != 1:
+        raise RuntimeError(
+            f"Listener {marker!r} nicht eindeutig im Anwendungscode gefunden "
+            f"({len(treffer)} Treffer)"
+        )
+    start = treffer[0].start()
+    klammer = code.index("{", treffer[0].start())
+    block = _schneide_klammerblock(code, start, klammer)
+    rest = code[start + len(block):]
+    ende = re.match(r"\s*\)\s*;", rest)
+    if not ende:
+        raise RuntimeError(f"Listener {marker!r} nicht sauber abgeschlossen")
+    return block + rest[:ende.end()]
 
 
 def _baue_geruest(html: str) -> str:
@@ -290,6 +333,8 @@ def _baue_geruest(html: str) -> str:
 <div id="swarmList"></div><div id="swarmBadge"></div>
 <div id="swarmCount"></div><div id="swarmScope"></div>
 <div id="volcList"></div><div id="quakeList"></div>
+<div id="volcanoCount"></div><div id="volcanoList"></div>
+<div id="plateCount"></div><div id="plateList"></div>
 <div id="tip"></div><div id="plateTip"></div>
 <input id="fmag" type="text"><input id="fwin" type="text">
 </body></html>
@@ -338,8 +383,12 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
             window.state.stale = window.state.stale || false;
             window.state.refNow = window.state.refNow || Date.now();
             window.state.lastRefresh = window.state.lastRefresh || 0;
+            window.state.offline = window.state.offline || false;
+            window.state.snapshotRef = window.state.snapshotRef || null;
+            window.state.projection = window.state.projection || 'globe';
             window.state.filters = window.state.filters || {minMag:0,hours:24,dMin:0,dMax:9999,search:'',sort:'time-desc'};
-            window.state.timeline = window.state.timeline || {active:false, playing:false};
+            window.state.volcanoFilter = window.state.volcanoFilter || {search:'', status:'all'};
+            window.state.timeline = window.state.timeline || {active:false, playing:false, cursor:Date.now(), speedH:12};
             window.state.layers = window.state.layers || {swarms:false};
             window.state.swarmsSkippedDiam = window.state.swarmsSkippedDiam || 0;
             window.updateSwarmMarkers = window.updateSwarmMarkers || function(){};
@@ -354,6 +403,8 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
         skripte.append((f"konst_{name}", _hole_konstante(app_code, name)))
     for name in FUNKTIONEN:
         skripte.append((name, _hole_funktion(app_code, name)))
+    for idx_l, marker in enumerate(LISTENER):
+        skripte.append((f"listener_{idx_l}", _hole_listener(app_code, marker)))
 
     for idx, (name, quelltext) in enumerate(skripte):
         pfad = os.path.join(SCRIPTS_DIR, f"{idx:02d}_{name}.js")

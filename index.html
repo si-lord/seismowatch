@@ -937,8 +937,13 @@ const state = {
 
 /* ---------------- eingebettete Demo-Daten (Offline-Fallback) ---------------- */
 function embeddedQuakes(){
-  return (EMBED.quakes||[]).map(a=>({ id:a[0], time:a[1], lat:a[2], lon:a[3], place:a[4], mag:a[5],
-    depth:a[6], tsu:a[7], net:a[8], url:a[9], alert:a[10], swarm:-1 }));
+  return (EMBED.quakes||[]).map(a=>{
+    const magKnown = a[5]!=null && a[5]!=='' && Number.isFinite(+a[5]);
+    const depthKnown = a[6]!=null && a[6]!=='' && Number.isFinite(+a[6]);
+    return { id:a[0], time:a[1], lat:a[2], lon:a[3], place:a[4],
+      mag:(magKnown?+a[5]:0), magKnown, depth:(depthKnown?+a[6]:0), depthKnown,
+      tsu:a[7], net:a[8], url:a[9], alert:a[10], swarm:-1 };
+  });
 }
 function volcanoStatus(v){
   if (v.ys >= 0 && v.ys <= 50) return 'aktiv';
@@ -1305,7 +1310,7 @@ function safeUrl(url){
   if(!url) return '';
   try{
     const parsed=new URL(url);
-    if(parsed.protocol==='https:'||parsed.protocol==='http:') return url;
+    if(parsed.protocol==='https:'||parsed.protocol==='http:') return parsed.href;
   }catch(e){}
   return '#';
 }
@@ -1370,7 +1375,7 @@ function renderList(){
       <td><span class="mbadge m${mc}">${q.magKnown ? NF1.format(q.mag) : 'unbekannt'}</span></td>
       <td class="tcell" title="${safeTitleTime}">${relTime(q.time)}</td>
       <td class="pcell" title="${escapeHtml(q.place)}">${safePlace}${isSwarm?'<span class="tagmini swarm" title="Erdbebenschwarm">🐝</span>':''}${q.tsu?'<span class="tagmini tsu" title="Möglicher Tsunami">🌊</span>':''}</td>
-      <td class="dcell">${q.depthKnown ? NF1.format(q.depth) : 'unbekannt'} km</td></tr>`;
+      <td class="dcell">${q.depthKnown ? NF1.format(q.depth)+' km' : 'unbekannt'}</td></tr>`;
   }
   tbody.innerHTML = html;
   $('#listEmpty').style.display = list.length ? 'none':'block';
@@ -1378,10 +1383,12 @@ function renderList(){
 
 /* ---------------- Kennzahlen ---------------- */
 function renderKPIs(){
-  const now = (state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow;
+  const now = state.timeline.active
+    ? state.timeline.cursor
+    : ((state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow);
   const d24 = now-86400e3, d7 = now-7*86400e3;
-  const last24 = state.quakes.filter(q=>q.time>=d24);
-  const last7  = state.quakes.filter(q=>q.time>=d7);
+  const last24 = state.quakes.filter(q=>q.time>=d24 && q.time<=now);
+  const last7  = state.quakes.filter(q=>q.time>=d7  && q.time<=now);
   $('#kpi24h').textContent = NF.format(last24.length);
   let maxQ=null, deepQ=null;
   for (const q of last7){
@@ -1398,12 +1405,14 @@ function renderKPIs(){
     : (state.stale ? 'letzter Live-Stand (veraltet)' : 'USGS-Live-Feed');
 }
 function updateChips(){
-  const now = (state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow;
+  const now = state.timeline.active
+    ? state.timeline.cursor
+    : ((state.offline && state.snapshotRef) ? state.snapshotRef : state.refNow);
   const d24 = now-86400e3;
   $$('#timeChips .chip').forEach(c=>c.classList.toggle('active', Number(c.dataset.hours)===state.filters.hours));
-  $('#chip24h').textContent = NF.format(state.quakes.filter(q=>q.time>=d24).length);
+  $('#chip24h').textContent = NF.format(state.quakes.filter(q=>q.time>=now-86400e3 && q.time<=now).length);
   let mx=null;
-  const last7 = state.quakes.filter(q=>q.time>=now-7*86400e3);
+  const last7 = state.quakes.filter(q=>q.time>=now-7*86400e3 && q.time<=now);
   for(const q of last7){ if(q.magKnown && (!mx||q.mag>mx.mag)) mx=q; }
   $('#chipMax').textContent = mx ? 'M '+NF1.format(mx.mag) : (last7.length ? 'unbekannt' : '–');
   $('#chipSwarm').textContent = String(state.swarms.length);
@@ -1619,35 +1628,35 @@ function renderVolcanoList(){
   const CAP=400, shown=list.slice(0,CAP);
   $('#volcanoList').innerHTML = shown.map(v=>{
     const last = v.lastY>0 ? v.lastY : (v.ys>=0? 'vor ~'+NF1.format(v.ys)+' J.' : 'unbekannt');
-    return `<div class="listcard" data-v="${v.num||v.name}">
-      <span class="vicon"><span class="statusdot st-${v.status}" style="width:12px;height:12px"></span></span>
+    return `<div class="listcard" data-v="${escapeHtml(v.num||v.name)}">
+      <span class="vicon"><span class="statusdot st-${escapeHtml(v.status)}" style="width:12px;height:12px"></span></span>
       <div class="lc-main">
-        <div class="lc-t">${flagEmoji(v.cc)} ${v.name}</div>
-        <div class="lc-s">${v.country} · ${v.type||'Vulkan'} · letzter Ausbruch: ${last}</div>
+        <div class="lc-t">${escapeHtml(flagEmoji(v.cc))} ${escapeHtml(v.name)}</div>
+        <div class="lc-s">${escapeHtml(v.country)} · ${escapeHtml(v.type||'Vulkan')} · letzter Ausbruch: ${escapeHtml(last)}</div>
       </div>
       <div class="lc-r"><span style="font-size:10px;color:var(--faint)">${VOLC_LABELS[v.status].split(' ')[0]}</span></div>
     </div>`;
   }).join('') + (list.length>CAP?`<div class="empty">… ${NF.format(list.length-CAP)} weitere – bitte filtern</div>`:'');
 }
 function volcanoPopupHTML(v){
-  const last = v.lastY>0 ? `${v.lastY} <span style="color:var(--faint)">(${v.ys>=0?'vor '+NF1.format(v.ys)+' Jahren':'—'})</span>` : 'kein Ausbruchsdatum bekannt';
+  const last = v.lastY>0 ? `${escapeHtml(v.lastY)} <span style="color:var(--faint)">(${v.ys>=0?'vor '+escapeHtml(NF1.format(v.ys))+' Jahren':'—'})</span>` : 'kein Ausbruchsdatum bekannt';
   return `<div class="pop">
     <div class="pop-h" style="background:linear-gradient(135deg,rgba(255,122,69,.12),transparent)">
       <div class="pop-m" style="background:${VOLC_COLORS[v.status]};color:#0a0f16;font-size:20px">🌋</div>
       <div class="ph-t">
-        <div class="pop-place">${flagEmoji(v.cc)} ${v.name}</div>
-        <div class="pop-time">${v.country} · ${v.cont||''}</div>
+        <div class="pop-place">${escapeHtml(flagEmoji(v.cc))} ${escapeHtml(v.name)}</div>
+        <div class="pop-time">${escapeHtml(v.country)} · ${escapeHtml(v.cont||'')}</div>
         <div class="pop-badges"><span class="pbadge" style="background:${VOLC_COLORS[v.status]}22;color:${VOLC_COLORS[v.status]};border:1px solid ${VOLC_COLORS[v.status]}66">${VOLC_LABELS[v.status]}</span></div>
       </div>
     </div>
     <div class="pop-grid">
-      <span class="k">Vulkantyp</span><span class="v">${v.type||'–'}</span>
+      <span class="k">Vulkantyp</span><span class="v">${escapeHtml(v.type||'–')}</span>
       <span class="k">Höhe</span><span class="v">${v.elev? NF.format(v.elev)+' m ü. M.' : '–'}</span>
       <span class="k">Letzter Ausbruch</span><span class="v">${last}</span>
-      <span class="k">Tektonisches Setting</span><span class="v" style="font-family:inherit;font-size:10.5px">${(v.setting||'–').split('/')[0].trim()}</span>
+      <span class="k">Tektonisches Setting</span><span class="v" style="font-family:inherit;font-size:10.5px">${escapeHtml((v.setting||'–').split('/')[0].trim())}</span>
       <span class="k">Position</span><span class="v">${v.lat.toFixed(2)}°, ${v.lon.toFixed(2)}°</span>
     </div>
-    <div class="pop-f"><a class="btn primary" style="flex:1;text-align:center" target="_blank" rel="noopener" href="https://volcano.si.edu/volcano.cfm?vn=${v.num}">Bei GVP öffnen ↗</a></div>
+    <div class="pop-f"><a class="btn primary" style="flex:1;text-align:center" target="_blank" rel="noopener" href="https://volcano.si.edu/volcano.cfm?vn=${escapeHtml(v.num)}">Bei GVP öffnen ↗</a></div>
   </div>`;
 }
 
@@ -1663,9 +1672,9 @@ function renderPlateList(){
   $('#plateCount').textContent=sorted.length;
   $('#plateList').innerHTML = sorted.map((f,i)=>{
     const bb=bboxOfGeometry(f.geometry);
-    return `<div class="listcard" data-plate="${f.properties.code}" data-bb='${JSON.stringify(bb)}'>
-      <span class="vicon" style="font-family:var(--mono);font-weight:800;color:var(--accent);font-size:11px">${f.properties.code}</span>
-      <div class="lc-main"><div class="lc-t">${f.properties.name}</div><div class="lc-s">Platte · PB2002</div></div>
+    return `<div class="listcard" data-plate="${escapeHtml(f.properties.code)}" data-bb='${JSON.stringify(bb)}'>
+      <span class="vicon" style="font-family:var(--mono);font-weight:800;color:var(--accent);font-size:11px">${escapeHtml(f.properties.code)}</span>
+      <div class="lc-main"><div class="lc-t">${escapeHtml(f.properties.name)}</div><div class="lc-s">Platte · PB2002</div></div>
     </div>`;
   }).join('');
 }
@@ -1768,15 +1777,15 @@ function quakePopupHTML(q){
       </div>
     </div>
     <div class="pop-grid">
-      <span class="k">Tiefe (Hypozentrum)</span><span class="v" style="color:${colorForDepth(q.depth)}">${q.depthKnown ? NF1.format(q.depth) : 'unbekannt'} km</span>
+      <span class="k">Tiefe (Hypozentrum)</span><span class="v" style="color:${q.depthKnown ? colorForDepth(q.depth) : 'var(--muted)'}">${q.depthKnown ? NF1.format(q.depth)+' km' : 'unbekannt'}</span>
       <span class="k">Koordinaten</span><span class="v">${escapeHtml((+q.lat).toFixed(3))}, ${escapeHtml((+q.lon).toFixed(3))}</span>
       <span class="k">Netzwerk / ID</span><span class="v">${escapeHtml(q.net)} · ${escapeHtml(String(q.id))}</span>
-      <span class="k">Energie (GR)</span><span class="v">${fmtEnergy(energyTNT(q.mag, q.magKnown))} TNT</span>
+      <span class="k">Energie (GR)</span><span class="v">${q.magKnown ? fmtEnergy(energyTNT(q.mag, q.magKnown))+' TNT' : 'unbekannt'}</span>
     </div>
     <div class="pop-ctx">${ctx}</div>
     <div class="pop-f">
       <button class="btn" data-focus="${escapeHtml(String(q.id))}">🎯 Fokus</button>
-      <a class="btn primary" href="${safeUrl(q.url)}" target="_blank" rel="noopener">Bei USGS öffnen ↗</a>
+      <a class="btn primary" href="${escapeHtml(safeUrl(q.url))}" target="_blank" rel="noopener">Bei USGS öffnen ↗</a>
     </div>
   </div>`;
 }
@@ -1834,7 +1843,7 @@ map.on('mousemove','plate-fill', e=>{
     hoverPlateId=f.id;
     map.setFeatureState({source:'plates',id:f.id},{hover:true});
   }
-  showTip(`<span class="pn">${f.properties.name}</span><br><span class="pc">Platten-Code: ${f.properties.code} · PB2002</span>`, e.point.x, e.point.y);
+  showTip(`<span class="pn">${escapeHtml(f.properties.name)}</span><br><span class="pc">Platten-Code: ${escapeHtml(f.properties.code)} · PB2002</span>`, e.point.x, e.point.y);
 });
 map.on('mouseleave','plate-fill', ()=>{
   if(hoverPlateId!=null){ map.setFeatureState({source:'plates',id:hoverPlateId},{hover:false}); hoverPlateId=null; }
@@ -1852,7 +1861,7 @@ Object.keys(VOLC_COLORS).forEach(st=>{
   map.on('mousemove','volc-'+st, e=>{
     map.getCanvas().style.cursor='pointer';
     const p=e.features[0].properties;
-    showTip(`🌋 <b>${p.name}</b><br><span style="color:var(--muted);font-size:11px">${VOLC_LABELS[p.st]}</span>`, e.point.x, e.point.y);
+    showTip(`🌋 <b>${escapeHtml(p.name)}</b><br><span style="color:var(--muted);font-size:11px">${escapeHtml(VOLC_LABELS[p.st])}</span>`, e.point.x, e.point.y);
   });
   map.on('mouseleave','volc-'+st, ()=>{ map.getCanvas().style.cursor=''; hideTip(); });
 });
@@ -1860,13 +1869,18 @@ Object.keys(VOLC_COLORS).forEach(st=>{
 /* Fokus-Button in Popups */
 document.addEventListener('click', e=>{
   const b=e.target.closest('[data-focus]');
-  if(b){ const q=state.quakeIndex.get(Number(b.dataset.focus)); if(q) map.flyTo({center:[q.lon,q.lat], zoom:6.5, pitch: state.projection==='globe'?60:35, duration:motionDuration(1400)}); }
+  if(b){
+    const id=b.dataset.focus;
+    const q=state.quakeIndex.get(id) || state.quakeIndex.get(Number(id));
+    if(q) map.flyTo({center:[q.lon,q.lat], zoom:6.5, pitch: state.projection==='globe'?60:35, duration:motionDuration(1400)});
+  }
 });
 
 /* ---------------- Zeitraffer / Timeline ---------------- */
 let tlRaf=null, tlLastT=0, tlLastFilter=0;
 function tlSetRange(){
-  const max=Date.now(), min=max-7*86400e3;
+  const max = (state.offline && state.snapshotRef) ? state.snapshotRef : Date.now();
+  const min = max-7*86400e3;
   const sl=$('#tlSlider'); sl.min=min; sl.max=max; sl.step=3600e3;
   if(!state.timeline.active) sl.value=max;
   state.timeline.cursor=Number(sl.value)||max;
@@ -1899,7 +1913,11 @@ function setTimeline(active){
   const badge=$('#liveBadge');
   badge.textContent = active ? 'ZEITRAFFER' : (state.offline?'DEMO':(state.stale?'ALT':'LIVE'));
   badge.classList.toggle('timelapse', active);
-  if(active){ tlSetRange(); state.timeline.cursor=Number($('#tlSlider').value); }
+  if(active){
+    tlSetRange();
+    $('#tlSlider').value = Number($('#tlSlider').max);
+    state.timeline.cursor=Number($('#tlSlider').value);
+  }
   else { stopPlay(); state.timeline.cursor=Date.now(); }
   applyFilters();
 }
@@ -2042,7 +2060,11 @@ async function initStyle(){
   }
 }
 window.addEventListener('online', ()=>{
-  if (state.offlineStyle && state.style!=='offline'){ toast('📡 Verbindung wiederhergestellt – lade Live-Karte …','',3000); applyStyle('dark'); }
+  if (state.offlineStyle){
+    const target = (state.style === 'offline') ? 'dark' : state.style;
+    toast('📡 Verbindung wiederhergestellt – lade Live-Karte …','',3000);
+    applyStyle(target);
+  }
 });
 
 /* ---------------- UI-Verdrahtung ---------------- */
@@ -2127,7 +2149,9 @@ function initUI(){
   // Tabelle (Delegation)
   $('#quakeTableBody').addEventListener('click', e=>{
     const tr=e.target.closest('tr[data-id]'); if(!tr) return;
-    const q=state.quakeIndex.get(Number(tr.dataset.id)); if(q) openQuakePopup(q,true);
+    const id=tr.dataset.id;
+    const q=state.quakeIndex.get(id) || state.quakeIndex.get(Number(id));
+    if(q) openQuakePopup(q,true);
   });
   // Schwärme
   const swBind=(id,valId,fmt,key)=>{ $(id).addEventListener('input',e=>{ state.swarmParams[key]=+e.target.value; $(valId).textContent=fmt(+e.target.value); scheduleSwarms(); }); };
@@ -2193,7 +2217,7 @@ function initUI(){
   $('#tlSlider').addEventListener('input',e=>{ state.timeline.cursor=+e.target.value; tlLabels(); scheduleFilters(); });
   // Tastatur
   document.addEventListener('keydown',e=>{
-    if(e.target.matches('input,select,textarea')) return;
+    if(e.target.matches('input,select,textarea,button,a,[role="button"]')) return;
     if(e.key==='g'||e.key==='G') setProjection(state.projection==='globe'?'mercator':'globe');
     else if(e.key==='l'||e.key==='L') $('#legendToggle').click();
     else if(e.key===' '&&state.timeline.active){ e.preventDefault(); state.timeline.playing?stopPlay():startPlay(); }

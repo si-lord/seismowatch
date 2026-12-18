@@ -150,7 +150,11 @@ class TestF2MapClustering:
                 window.applyLayerSettings = () => {};
                 window.applySky = () => {};
                 window.volcanoFC = () => ({type:'FeatureCollection', features:[]});
+                window.updatePillars = () => {};
+                // Live-Stil mit Glyphen - der Cluster-Zaehler braucht sie.
+                const style = {version:8, glyphs:'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf'};
                 window.map = {
+                    getStyle: () => style,
                     getSource: (id) => sources[id] || null,
                     addSource: (id, spec) => { sources[id] = spec; },
                     getLayer: (id) => layers[id] || null,
@@ -161,6 +165,8 @@ class TestF2MapClustering:
                     quakes: sources.quakes,
                     circleFilter: layers['quake-circles'] ? layers['quake-circles'].filter : null,
                     heatFilter: layers['quake-heat'] ? layers['quake-heat'].filter : null,
+                    heatSource: layers['quake-heat'] ? layers['quake-heat'].source : null,
+                    heatSourceDef: sources['quakes-heat'] || null,
                     clusters: !!layers['quake-clusters'],
                     clusterCount: !!layers['quake-cluster-count'],
                     swarmSource: !!sources.swarmsrc
@@ -171,7 +177,11 @@ class TestF2MapClustering:
         assert ergebnis["clusters"] is True, f"Cluster-Ebene fehlt: {ergebnis}"
         assert ergebnis["clusterCount"] is True, f"Cluster-Zahl-Ebene fehlt: {ergebnis}"
         assert ergebnis["circleFilter"] == ["!", ["has", "point_count"]], ergebnis
-        assert ergebnis["heatFilter"] == ["!", ["has", "point_count"]], ergebnis
+        # K-01: Heatmap laeuft ueber die ungeclusterte Quelle, ohne point_count-Filter.
+        assert ergebnis["heatSource"] == "quakes-heat", ergebnis
+        assert ergebnis["heatFilter"] is None, ergebnis
+        assert ergebnis["heatSourceDef"] is not None, f"Heatmap-Quelle fehlt: {ergebnis}"
+        assert ergebnis["heatSourceDef"].get("cluster") in (None, False), ergebnis
         assert ergebnis["swarmSource"] is True, f"Schwarm-Quelle fehlt: {ergebnis}"
 
     def test_cluster_klick_zoomt_per_expansion_zoom(self, page):

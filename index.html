@@ -478,6 +478,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
         <div class="card" style="padding:10px">
           <h3 style="margin-bottom:7px">📊 Magnituden-Verteilung <span class="hint">aktueller Filter</span></h3>
           <canvas id="histCanvas" height="120" style="width:100%"></canvas>
+          <div id="histNote" style="font-size:9.5px;color:#5c7089"></div>
         </div>
 
         <div class="countline"><span><b id="quakeCount">0</b> Erdbeben im Filter</span><span id="loadState" style="color:var(--faint)"></span></div>
@@ -669,7 +670,7 @@ table.qtbl{width:100%;border-collapse:collapse;font-size:12px}
   <!-- ===================== KARTENBEREICH ===================== -->
   <div id="mapwrap">
     <div id="map"></div>
-    <div id="offlineBanner">⚠️ <b>Demo-Modus aktiv:</b> Es werden die eingebetteten Beispieldaten vom <span id="offlineGen">–</span> angezeigt. <button class="btn small" id="retryBtn" style="margin-left:8px;padding:2px 10px">🔄 Live-Daten erneut abrufen</button></div>
+    <div id="offlineBanner"><span id="offlineMsg">⚠️ <b>Demo-Modus aktiv:</b> Es werden die eingebetteten Beispieldaten vom <span id="offlineGen">–</span> angezeigt.</span> <button class="btn small" id="retryBtn" style="margin-left:8px;padding:2px 10px">🔄 Live-Daten erneut abrufen</button></div>
 
     <div class="floatcard" id="kpiStrip">
       <div class="kchip"><span class="l">24 h</span><span class="v" id="chip24h" style="color:var(--accent)">–</span></div>
@@ -822,13 +823,14 @@ function fmtUtc(ts){
   const d = new Date(ts);
   return d.toISOString().slice(0,16).replace('T',' ') + ' UTC';
 }
-function relTime(ts){
+function relTime(ts, refNow){
   let t;
   try { t = Number(ts); } catch(e) { return 'unbekannt'; }
   if (ts == null || !Number.isFinite(t)) return 'unbekannt';
+  const ref = (refNow == null) ? Date.now() : Number(refNow);
   // Uhrendrift: Zeitstempel in der Zukunft nicht als "in X Minuten" anzeigen.
-  if (t > Date.now()) return 'gerade eben';
-  const s = (t - Date.now())/1000, a = Math.abs(s);
+  if (t > ref) return 'gerade eben';
+  const s = (t - ref)/1000, a = Math.abs(s);
   if (a < 3600) {
     return rtf ? rtf.format(Math.round(s/60),   'minute') : 'vor ' + Math.round(Math.abs(s/60)) + ' Min.';
   }
@@ -886,6 +888,7 @@ const MAX_SAEULEN = 200;                 // max. Tiefensaeulen in der 3D-Ansicht
 const CLUSTER_RADIUS = 60;                // MapLibre-Clusterradius in Pixeln
 const CLUSTER_MAX_ZOOM = 8;               // ab dieser Zoomstufe keine Cluster mehr
 const LOCAL_FEED = 'data/feeds.json';   // server-seitiger Cache (Cron, alle 10 min) - funktioniert ohne Internet im Browser
+const CACHE_MAX_AGE_MS = 25*60*1000; // Cron laeuft alle 10 min + Toleranz
 const FEED_URLS = {
   hour:  'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson',
   week:  'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson',
@@ -904,7 +907,6 @@ const STYLE_URLS = {
 };
 /* Eingebaute Offline-Karte: funktioniert ohne Internet – Erdbeben, Platten, Vulkane & Kontinente werden trotzdem dargestellt */
 const OFFLINE_STYLE = { version:8, name:'SeismoWatch Offline', sources:{},
-  glyphs:'https://fonts.openmaptiles.org/{fontstack}/{range}.pbf',
   layers:[{ id:'bg', type:'background', paint:{ 'background-color':'#071019' } }] };
 const DEPTH_EXPR = ['interpolate',['linear'],['get','depth'], 0,'#ff1744', 70,'#ff9100', 200,'#ffee58', 400,'#26c6da', 700,'#2979ff']; // Tiefen-Farbstopps in km: 0=rot, 70=orange, 200=gelb, 400=blau, 700=himmelblau
 const VOLC_COLORS = {aktiv:'#ff4d4f', historisch:'#fbbf24', holozan:'#60a5fa', pleistozan:'#64748b'}; // Farbe je Vulkanstatus: aktiv=rot, historisch=orange, holozan=blau, pleistozan=grau
@@ -1012,6 +1014,7 @@ function rebuildOverlays(){
   L0('land-line', { id:'land-line', type:'line', source:'land', layout:{visibility: state.offlineStyle?'visible':'none'},
     paint:{ 'line-color':'rgba(125,211,252,.4)', 'line-width':0.8 } });
   if (!map.getSource('quakes')) map.addSource('quakes', quakeSourceOptions());
+  if (!map.getSource('quakes-heat')) map.addSource('quakes-heat', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
   if (!map.getSource('pillars')) map.addSource('pillars', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
   if (!map.getSource('swarmsrc')) map.addSource('swarmsrc', {type:'geojson', data:{type:'FeatureCollection',features:[]}});
   if (!map.getSource('plates') && EMBED.plates) map.addSource('plates', {type:'geojson', data:EMBED.plates, promoteId:'code'});
@@ -1036,8 +1039,10 @@ function rebuildOverlays(){
   L('boundary-sub', { id:'boundary-sub', type:'line', source:'boundaries', filter:['==',['get','sub'],1],
     paint:{ 'line-color':'#ff7a45', 'line-width':['interpolate',['linear'],['zoom'],1,1.4,6,2.8], 'line-opacity':0.9 } });
 
-  L('quake-heat', { id:'quake-heat', type:'heatmap', source:'quakes', filter:['!',['has','point_count']], layout:{visibility:'none'},
-    paint:{ 'heatmap-weight':['interpolate',['linear'],['get','mag'],2,0.08,4,0.35,6,0.75,8,1],
+  // K-01: Heatmap nutzt die ungeclusterte Quelle 'quakes-heat' - geclusterte
+  // Beben sind in dichten Gebieten sonst aus der Heatmap entfernt.
+  L('quake-heat', { id:'quake-heat', type:'heatmap', source:'quakes-heat', layout:{visibility:'none'},
+    paint:{ 'heatmap-weight':['case',['==',['to-boolean',['get','magKnown']],true],['interpolate',['linear'],['get','mag'],2,0.08,4,0.35,6,0.75,8,1],0],
       'heatmap-intensity':['interpolate',['linear'],['zoom'],1,0.5,6,1.4],
       'heatmap-radius':['interpolate',['linear'],['zoom'],1,10,6,26],
       'heatmap-color':['interpolate',['linear'],['heatmap-density'],0,'rgba(0,0,0,0)',0.18,'#0ea5e9',0.42,'#fbbf24',0.68,'#f97316',1,'#ef4444'],
@@ -1048,10 +1053,21 @@ function rebuildOverlays(){
     // die verschachtelte Multiplikation (Magnitude × Zoom) war ungültig.
     // Radius skaliert jetzt nur mit der Magnitude (bewährter Standard für Beben-Karten).
     paint:{ 'circle-radius':['interpolate',['linear'],['get','mag'],1,1.8,2,2.6,3,3.8,4,5.2,5,7.5,6,10.5,7,15,8,21,9,28],
-      'circle-color':DEPTH_EXPR, 'circle-opacity':0.88,
+      'circle-color':['case',['==',['to-boolean',['get','depthKnown']],true],DEPTH_EXPR,'#64748b'], 'circle-opacity':0.88,
       'circle-stroke-color':'rgba(4,8,14,.55)', 'circle-stroke-width':['interpolate',['linear'],['zoom'],1,0.4,6,0.9] } });
 
-  for (const spec of quakeClusterLayerSpecs()) L(spec.id, spec);
+  // Glyphen nur anlegen, wenn der aktive Stil sie bereitstellt (Offline-Stil hat keine glyphs-URL).
+  const aktiverStil = (map.getStyle && map.getStyle()) ? map.getStyle() : null;
+  // Ohne Glyphen im aktiven Stil kein Text-Zaehler-Layer (Offline-Stil).
+  const styleGlyphs = aktiverStil ? aktiverStil.glyphs : null;
+  for (const spec of quakeClusterLayerSpecs()) {
+    // Der farbige Kreis-Cluster bleibt immer; nur der Text-Zaehler braucht Glyphen.
+    if (spec.id === 'quake-cluster-count' && !styleGlyphs) continue;
+    L(spec.id, spec);
+  }
+  if (!styleGlyphs && map.getLayer && map.getLayer('quake-cluster-count')) {
+    map.removeLayer('quake-cluster-count');
+  }
 
   L('quake-pillars', { id:'quake-pillars', type:'fill-extrusion', source:'pillars', layout:{visibility:'none'},
     paint:{ 'fill-extrusion-height':['get','h'], 'fill-extrusion-base':0, 'fill-extrusion-color':DEPTH_EXPR,
@@ -1107,6 +1123,7 @@ function mapFeedFeature(f){
 }
 /* Netzwerk-Layer: fetch mit Timeout; Fallback auf XMLHttpRequest (umgeht Umgebungen, die file://-Fetches blockieren) */
 const feedErrors = [];   // letzte Fehlerdetails für Diagnose
+let refreshFailCount=0, lastFailToastAt=0;
 function xhrFetch(url, timeoutMs=20000){
   return new Promise((resolve,reject)=>{
     const x=new XMLHttpRequest(); let done=false;
@@ -1136,15 +1153,24 @@ async function fetchJson(url, timeoutMs=20000){
 }
 async function fetchFeeds(){
   const out=[]; let ok=0;
-  // 1) Bevorzugt: lokaler Server-Cache (data/feeds.json) - kein Internet im Browser noetig
+  let cacheMeta=null;   // { feats:[...], generated:ms, stale:bool }
+  // 1) Bevorzugt: lokaler Server-Cache (data/feeds.json) - nur wenn nicht zu alt
   try{
     const local = await fetchJson(LOCAL_FEED, 12000);
     if (local && local.features && local.features.length){
-      out.push(...local.features.map(mapFeedFeature)); ok=3;
-      if (local.generated) window.__feedGenerated = local.generated;
+      const genMs = Number(local.generated_epoch_ms) || Date.parse(local.generated || '') || 0;
+      const ageMs = genMs ? (Date.now()-genMs) : Infinity;
+      const fresh = (ageMs <= CACHE_MAX_AGE_MS);
+      const feats = local.features.map(mapFeedFeature);
+      if (fresh){
+        out.push(...feats); ok=3;
+        if (local.generated) window.__feedGenerated = local.generated;
+      } else {
+        cacheMeta = { feats:feats, generated:genMs, stale:true };
+      }
     }
   }catch(e){ feedErrors.push('lokal: '+(e&&e.message||e)); }
-  // 2) Fallback: direkte USGS-Abfrage aus dem Browser
+  // 2) Direkte USGS-Abfrage (nur wenn kein frischer Cache da ist)
   if(!out.length){
     const [a,b,c] = await Promise.allSettled([
       fetchJson(FEED_URLS.hour), fetchJson(FEED_URLS.week), fetchJson(FEED_URLS.month)
@@ -1154,8 +1180,16 @@ async function fetchFeeds(){
       else feedErrors.push('feed leer/fehler');
     }
   }
+  // 3) Notfall-Fallback: veralteter lokaler Cache, wenn auch USGS nichts liefert
+  let usedStaleCache=false;
+  if(!out.length && cacheMeta){
+    out.push(...cacheMeta.feats); ok=1; usedStaleCache=true;
+  }
   if(!out.length) throw new Error('Alle Feeds leer');
-  return { quakes: out, ok };
+  return { quakes: out, ok,
+    stale: usedStaleCache,
+    generated: (usedStaleCache ? cacheMeta.generated : 0),
+    source: (usedStaleCache ? 'local-stale' : 'live') };
 }
 function mergeQuakes(newList){
   const before = state.quakeIndex.size;
@@ -1181,7 +1215,10 @@ function loadEmbedded(){
     state.snapshotRef = null;
   }
   $('#offlineBanner').style.display='block';
-  $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
+  const offlineMsgEl = $('#offlineMsg');
+  if(offlineMsgEl) offlineMsgEl.innerHTML = '⚠️ <b>Demo-Modus aktiv:</b> Es werden die eingebetteten Beispieldaten vom <span id="offlineGen">' + escapeHtml(EMBED.generated || 'unbekannt') + '</span> angezeigt.';
+  const offlineGenEl = $('#offlineGen');
+  if(offlineGenEl) offlineGenEl.textContent = EMBED.generated || 'unbekannt';
   $('#liveDot').classList.add('off');
   $('#liveBadge').textContent = 'DEMO';
 }
@@ -1320,11 +1357,13 @@ function filterQuakes(list, f, refNow){
   // hours <= 0 bedeutet "alle" (kein unteres Zeitlimit).
   const t0 = (f.hours > 0) ? refNow - f.hours*3600e3 : -Infinity;
   const t1 = refNow + 60000; // kleine Toleranz fuer Uhrendrift
-  return list.filter(q =>
-    q.mag >= f.minMag && q.time >= t0 && q.time <= t1 &&
-    q.depth >= f.dMin && q.depth < f.dMax &&
-    (!search || norm(q.place).includes(search))
-  );
+  const depthAll = (f.dMin <= 0 && f.dMax >= 9999);
+  return list.filter(q => {
+    const magOk = q.magKnown ? (q.mag >= f.minMag) : (f.minMag <= 0);
+    const depthOk = q.depthKnown ? (q.depth >= f.dMin && q.depth < f.dMax) : depthAll;
+    return magOk && q.time >= t0 && q.time <= t1 && depthOk &&
+      (!search || norm(q.place).includes(search));
+  });
 }
 function applyFilters(){
   const f = state.filters;
@@ -1339,6 +1378,8 @@ function applyFilters(){
   if (typeof map !== 'undefined' && map && typeof map.getSource === 'function' && map.getSource('quakes')) {
     map.getSource('quakes').setData(quakeFC(state.filtered));
   }
+  const heatSrc = (typeof map !== 'undefined' && map && typeof map.getSource === 'function') ? map.getSource('quakes-heat') : null;
+  if (heatSrc && typeof heatSrc.setData === 'function') heatSrc.setData(quakeFC(state.filtered));
   updatePillars(); // nur die im Filter sichtbaren Beben, gekapselt
   renderList(); renderKPIs(); if (typeof drawHist === 'function') drawHist(); updateChips();
 }
@@ -1352,9 +1393,10 @@ function setTimeFilter(hours){
 /* ---------------- Liste rendern ---------------- */
 function renderList(){
   const f = state.filters;
+  const relBasis = state.timeline.active ? state.timeline.cursor : Date.now();
   let list = state.filtered.slice();
   if (f.sort==='mag-desc') list.sort((a,b)=>b.mag-a.mag || b.time-a.time);
-  else if (f.sort==='depth-desc') list.sort((a,b)=>b.depth-a.depth);
+  else if (f.sort==='depth-desc') list.sort((a,b)=>(b.depthKnown?b.depth:-1)-(a.depthKnown?a.depth:-1));
   else list.sort((a,b)=>b.time-a.time);
   const CAP = 600;
   const shown = list.slice(0, CAP);
@@ -1373,7 +1415,7 @@ function renderList(){
     const safeDataId = escapeHtml(String(q.id));
     html += `<tr data-id="${safeDataId}" class="${q.id===state.selectedQuakeId?'sel':''}">
       <td><span class="mbadge m${mc}">${q.magKnown ? NF1.format(q.mag) : 'unbekannt'}</span></td>
-      <td class="tcell" title="${safeTitleTime}">${relTime(q.time)}</td>
+      <td class="tcell" title="${safeTitleTime}">${relTime(q.time, relBasis)}</td>
       <td class="pcell" title="${escapeHtml(q.place)}">${safePlace}${isSwarm?'<span class="tagmini swarm" title="Erdbebenschwarm">🐝</span>':''}${q.tsu?'<span class="tagmini tsu" title="Möglicher Tsunami">🌊</span>':''}</td>
       <td class="dcell">${q.depthKnown ? NF1.format(q.depth)+' km' : 'unbekannt'}</td></tr>`;
   }
@@ -1426,7 +1468,13 @@ function drawHist(){
   cv.width = W*dpr; cv.height = H*dpr;
   const g = cv.getContext('2d'); g.scale(dpr,dpr); g.clearRect(0,0,W,H);
   const bins = new Array(9).fill(0); // M<1 … 8+
-  for (const q of state.filtered){ const b=Math.min(8, Math.max(0, Math.floor(q.mag))); bins[b]++; }
+  let unbekannt=0;
+  for (const q of state.filtered){
+    if(!q.magKnown){ unbekannt++; continue; }
+    const b=Math.min(8, Math.max(0, Math.floor(q.mag))); bins[b]++;
+  }
+  const histNote=$('#histNote');
+  if(histNote) histNote.textContent = unbekannt ? '+'+NF.format(unbekannt)+' unbekannte Magnitude' : '';
   const max = Math.max(1, ...bins);
   const padL=26, padB=16, padT=8;
   const bw = (W-padL-6)/9;
@@ -1746,6 +1794,7 @@ function nearestVolcano(lat,lng,maxKm=250){
 /* ---------------- Popups ---------------- */
 function quakePopupHTML(q){
   const mc=magClass(q.mag, q.magKnown), col=MAG_COLORS[mc];
+  const relBasis = state.timeline.active ? state.timeline.cursor : Date.now();
   const plate=plateAt(q.lat,q.lon);
   const bnd=nearestBoundary(q.lat,q.lon);
   const volc=nearestVolcano(q.lat,q.lon);
@@ -1772,7 +1821,7 @@ function quakePopupHTML(q){
       <div class="pop-m" style="background:${col};color:${mc>=4?'#fff':'#08111c'}">${q.magKnown ? NF1.format(q.mag) : 'unbekannt'}</div>
       <div class="ph-t">
         <div class="pop-place">${escapeHtml(q.place)}</div>
-        <div class="pop-time">${escapeHtml(fmtAbs(q.time))}<br>${relTime(q.time)} · ${escapeHtml(fmtUtc(q.time))}</div>
+        <div class="pop-time">${escapeHtml(fmtAbs(q.time))}<br>${relTime(q.time, relBasis)} · ${escapeHtml(fmtUtc(q.time))}</div>
         ${badges?`<div class="pop-badges">${badges}</div>`:''}
       </div>
     </div>
@@ -1932,9 +1981,10 @@ function setRefreshError(on){
   }
   // F8: nach einem Fehler nicht wieder 90 s "alles gut" vortaeuschen.
   if(on){
-    nextRefreshAt = Date.now()+FAIL_RETRY_MS;
+    const backoff = Math.min(120000, FAIL_RETRY_MS * Math.pow(2, Math.max(0, refreshFailCount-1)));
+    nextRefreshAt = Date.now()+backoff;
     const sec = $('#refreshSec');
-    if(sec) sec.textContent = String(Math.ceil(FAIL_RETRY_MS/1000));
+    if(sec) sec.textContent = String(Math.ceil(backoff/1000));
     if(ring) ring.style.setProperty('--p','100');
   }
 }
@@ -1944,22 +1994,36 @@ async function doRefresh(){
   try{ res=await fetchFeeds(); }catch(e){ feedErrors.push('abruf: '+(e&&e.message||e)); res=null; }
   if(res && res.quakes.length){
     const {added, newOnes}=mergeQuakes(res.quakes);
+    refreshFailCount=0; lastFailToastAt=0; feedErrors.length=0;
     state.refNow = Date.now();   // F5: auch nach Live-Abruf echte Uhrzeit
     state.snapshotRef = null;
-    state.lastRefresh = Date.now();
-    setRefreshError(false);
+    state.lastRefresh = (res.generated && res.stale) ? res.generated : Date.now();
     const warOffline = state.offline;
     const warStale = state.stale;
     state.offline = false;
-    state.stale = false;
-    if(warOffline || warStale){
+    state.stale = !!res.stale;
+    setRefreshError(false);
+    if(state.stale){
+      // Veralteter Server-Cache: ehrlich als ALT/veraltet kennzeichnen, nicht als LIVE.
+      const cacheDatum = new Date(state.lastRefresh || Date.now()).toLocaleString('de-DE',{timeZone:'Europe/Vienna'});
+      const cacheText = 'Server-Cache vom ' + cacheDatum + ' (veraltet)';
+      $('#offlineBanner').style.display='block';
+      const msg = $('#offlineMsg');
+      if(msg) msg.innerHTML = '⚠️ <b>Veralteter Live-Stand:</b> Daten aus dem <span id="offlineGen">' + escapeHtml(cacheText) + '</span>.';
+      const gen = $('#offlineGen');
+      if(gen) gen.textContent = cacheText;
+      $('#liveDot').classList.add('off');
+      if(!state.timeline.active) $('#liveBadge').textContent='ALT';
+    } else if(warOffline || warStale){
       $('#offlineBanner').style.display='none';
-      $('#liveDot').classList.remove('off'); if(!state.timeline.active) $('#liveBadge').textContent='LIVE';
+      $('#liveDot').classList.remove('off');
+      if(!state.timeline.active) $('#liveBadge').textContent='LIVE';
       if(warOffline) toast('📡 Live-Verbindung wiederhergestellt','ok');
     }
     applyFilters(); scheduleSwarms(); alarmCheck(newOnes);
     if(added>0) toast(`📡 <b>+${NF.format(added)}</b> neue Erdbeben im Feed`,'',3600);
   } else {
+    refreshFailCount++;
     state.refNow = Date.now();   // Referenzzeit bleibt auch bei Fallback die echte Uhrzeit
     setRefreshError(true);
     if(!state.quakes.length){
@@ -1969,19 +2033,29 @@ async function doRefresh(){
     }
     else if(state.offline){
       $('#offlineBanner').style.display='block';
-      if(!$('#offlineGen').textContent || $('#offlineGen').textContent==='–')
-        $('#offlineGen').textContent = EMBED.generated || 'unbekannt';
+      const msg = $('#offlineMsg');
+      if(msg) msg.innerHTML = '⚠️ <b>Demo-Modus aktiv:</b> Es werden die eingebetteten Beispieldaten vom <span id="offlineGen">' + escapeHtml(EMBED.generated || 'unbekannt') + '</span> angezeigt.';
+      const gen = $('#offlineGen');
+      if(gen) gen.textContent = EMBED.generated || 'unbekannt';
     } else {
       // Live-Daten vorhanden, aber Abruf fehlgeschlagen -> sichtbar als veraltet kennzeichnen.
       state.stale = true;
       $('#offlineBanner').style.display='block';
-      $('#offlineGen').textContent = 'letzter Live-Stand: ' +
-        new Date(state.lastRefresh || Date.now()).toLocaleString('de-DE');
+      const ts = state.lastRefresh || Date.now();
+      const msg = $('#offlineMsg');
+      if(msg) msg.innerHTML = '⚠️ <b>Veralteter Live-Stand:</b> Es werden die zuletzt geladenen Live-Daten vom ' + escapeHtml(new Date(ts).toLocaleString('de-DE',{timeZone:'Europe/Vienna'})) + ' angezeigt. <span id="offlineGen"></span>';
+      const gen = $('#offlineGen');
+      if(gen) gen.textContent = 'letzter Live-Stand: ' + new Date(ts).toLocaleString('de-DE');
       $('#liveDot').classList.add('off');
       if(!state.timeline.active) $('#liveBadge').textContent='ALT';
+      applyFilters();
     }
     const detail=(feedErrors.slice(-2).join(' · ')||'unbekannt');
-    toast(`⚠️ <b>Live-Abruf fehlgeschlagen</b> (${detail}) – angezeigt wird der letzte verfuegbare Datenstand.<br><small>Tipp: Bei file://-Aufruf koennen Browser/Abblocker den Abruf blockieren - Seite ueber einen lokalen Server oeffnen (siehe README).</small>`,'err',12000);
+    if(Date.now()-lastFailToastAt > 60000){
+      toast(`⚠️ <b>Live-Abruf fehlgeschlagen</b> (${detail}) – angezeigt wird der letzte verfuegbare Datenstand.<br><small>Tipp: Bei file://-Aufruf koennen Browser/Abblocker den Abruf blockieren - Seite ueber einen lokalen Server oeffnen (siehe README).</small>`,'err',12000);
+      lastFailToastAt=Date.now();
+    }
+    while(feedErrors.length>20) feedErrors.shift();
   }
 }
 function alarmCheck(newOnes){

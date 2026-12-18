@@ -59,8 +59,12 @@ FUNKTIONEN = [
     "loadEmbedded",
     "quakeFC",
     "filterQuakes",
+    "drawHist",
     "applyFilters",
     "setTimeFilter",
+    "xhrFetch",
+    "fetchJson",
+    "fetchFeeds",
     "quakeSourceOptions",
     "quakeClusterLayerSpecs",
     "onClusterClick",
@@ -112,10 +116,21 @@ KONSTANTEN = [
     "REFRESH_MS",
     "FAIL_RETRY_MS",
     "feedErrors",
+    "LOCAL_FEED",
+    "FEED_URLS",
+    "CACHE_MAX_AGE_MS",
+    "OFFLINE_STYLE",
     "MAX_SAEULEN",
     "CLUSTER_RADIUS",
     "CLUSTER_MAX_ZOOM",
     "TIMELINE_WINDOW_H",
+]
+
+# Top-Level-Variablen (let), die Funktionen zur Laufzeit brauchen.
+VARIABLEN = [
+    "refreshFailCount",
+    "lastFailToastAt",
+    "nextRefreshAt",
 ]
 
 
@@ -149,6 +164,21 @@ def _hole_konstante(code: str, name: str) -> str:
     if ende < 0:
         raise RuntimeError(f"Konstante {name} nicht sauber abgeschlossen")
     return code[start:ende + 1]
+
+
+def _hole_variablendeklaration(code: str, name: str) -> str:
+    """Schneidet eine Top-Level-'let'-Deklaration mit der Variablen name heraus."""
+    treffer = list(
+        re.finditer(
+            rf"^let\s+[^\n;]*\b{re.escape(name)}\b[^\n;]*;", code, re.MULTILINE
+        )
+    )
+    if len(treffer) != 1:
+        raise RuntimeError(
+            f"Variable {name} nicht eindeutig im Anwendungscode gefunden "
+            f"({len(treffer)} Treffer)"
+        )
+    return treffer[0].group(0)
 
 
 def _hole_default_filters(code: str) -> str:
@@ -309,8 +339,28 @@ def _baue_geruest(html: str) -> str:
         r'<div\b[^>]*\bid="timeChips"[^>]*>.*?</div>', html, re.DOTALL
     )
     clockbox = re.search(r'<div class="clockbox"[^>]*>.*?</div>', html, re.DOTALL)
-    if not toasts or not btn2d or not btn3d or not time_chips or not clockbox:
-        raise RuntimeError("Toasts/Buttons/Zeitfilter/Clockbox nicht in index.html gefunden")
+    offline_banner = re.search(
+        r'<div\b[^>]*\bid="offlineBanner"[^>]*>.*?</div>', html, re.DOTALL
+    )
+    hist_canvas = re.search(
+        r'<canvas\b[^>]*\bid="histCanvas"[^>]*></canvas>', html, re.DOTALL
+    )
+    hist_note = re.search(
+        r'<div\b[^>]*\bid="histNote"[^>]*></div>', html, re.DOTALL
+    )
+    if (
+        not toasts
+        or not btn2d
+        or not btn3d
+        or not time_chips
+        or not clockbox
+        or not offline_banner
+        or not hist_canvas
+        or not hist_note
+    ):
+        raise RuntimeError(
+            "Toasts/Buttons/Zeitfilter/Clockbox/Banner/Histogramm nicht in index.html gefunden"
+        )
     return f"""<!DOCTYPE html>
 <html lang="de"><head><meta charset="UTF-8"></head>
 <body>
@@ -324,10 +374,12 @@ def _baue_geruest(html: str) -> str:
 <div id="kpiDeep"></div><div id="kpiDeepSub"></div><div id="kpiEnergy"></div>
 <div id="chipMax"></div>
 <div id="chip24h"></div><div id="chipSwarm"></div>
-<div id="offlineBanner" style="display:none"></div><span id="offlineGen"></span>
+{offline_banner.group(0)}
 <span id="embedGen"></span><span id="liveDot"></span><span id="liveBadge"></span>
 <div id="refreshRing"><span id="refreshSec">90</span></div>
 <div id="pillarInfo"></div>
+{hist_canvas.group(0)}
+{hist_note.group(0)}
 <table><tbody id="quakeTableBody"></tbody></table>
 <div id="quakeCount"></div><div id="loadState"></div><div id="listEmpty"></div>
 <div id="swarmList"></div><div id="swarmBadge"></div>
@@ -401,6 +453,13 @@ def _neue_seite(browser, ohne_rtf: bool = False, timezone_id: str | None = None)
     skripte = []
     for name in KONSTANTEN:
         skripte.append((f"konst_{name}", _hole_konstante(app_code, name)))
+    gesehene_var = set()
+    for name in VARIABLEN:
+        dekl = _hole_variablendeklaration(app_code, name)
+        if dekl in gesehene_var:
+            continue
+        gesehene_var.add(dekl)
+        skripte.append((f"var_{name}", dekl))
     for name in FUNKTIONEN:
         skripte.append((name, _hole_funktion(app_code, name)))
     for idx_l, marker in enumerate(LISTENER):

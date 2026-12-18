@@ -148,6 +148,47 @@ class TestK1AlphanumerischeIds:
         )
         assert len(ergebnis["calls"]) == 1, ergebnis
 
+    def test_merge_quakes_legt_string_keys_an(self, page):
+        ergebnis = page.evaluate(
+            """() => {
+                const bauen = (id) => ({
+                    id:id, time:Date.now(), lat:10, lon:20, place:'Testort',
+                    mag:4.2, magKnown:true, depth:10, depthKnown:true, tsu:0,
+                    net:'us', url:'https://example.org/x', alert:'', swarm:-1
+                });
+                // Alphanumerische USGS-ID
+                state.quakeIndex = new Map();
+                state.quakes = [];
+                mergeQuakes([bauen('hv75084272')]);
+                const alphaString = state.quakeIndex.get('hv75084272');
+                const alphaNaN = state.quakeIndex.get(Number('hv75084272'));
+                const alphaHas = state.quakeIndex.has('hv75084272');
+                // Numerische ID als String bleibt String-Key
+                state.quakeIndex = new Map();
+                state.quakes = [];
+                mergeQuakes([bauen('12345')]);
+                const numString = state.quakeIndex.get('12345');
+                const numAsNumber = state.quakeIndex.get(12345);
+                const numHas = state.quakeIndex.has('12345');
+                return {
+                    alphaId: alphaString ? alphaString.id : null,
+                    alphaHas: alphaHas,
+                    alphaNaNFound: alphaNaN !== undefined,
+                    numId: numString ? numString.id : null,
+                    numHas: numHas,
+                    numAsNumberFound: numAsNumber !== undefined
+                };
+            }"""
+        )
+        # String-Key fuer alphanumerische ID, NaN-Key findet nichts
+        assert ergebnis["alphaId"] == "hv75084272", ergebnis
+        assert ergebnis["alphaHas"] is True, ergebnis
+        assert ergebnis["alphaNaNFound"] is False, ergebnis
+        # Numerische ID als String bleibt String-Key (kein Number()-Key)
+        assert ergebnis["numId"] == "12345", ergebnis
+        assert ergebnis["numHas"] is True, ergebnis
+        assert ergebnis["numAsNumberFound"] is False, ergebnis
+
 
 class TestD1OfflineSnapshotFlags:
     """D1: embeddedQuakes() befuellt magKnown/depthKnown aus dem Snapshot."""
